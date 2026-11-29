@@ -28760,7 +28760,22 @@
                         "type": "string"
                     },
                     "author": {
-                        "$ref": "#/components/schemas/UserRef"
+                        "type": "object",
+                        "properties": {
+                            "id": {
+                                "type": "string"
+                            },
+                            "displayName": {
+                                "type": "string"
+                            },
+                            "avatarUrl": {
+                                "nullable": true,
+                                "type": "string",
+                                "format": "uri"
+                            }
+                        },
+                        "required": ["id", "displayName"],
+                        "additionalProperties": false
                     },
                     "coverUrl": {
                         "nullable": true,

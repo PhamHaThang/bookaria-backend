@@ -225,7 +225,9 @@ export const PublicBookSchema = z.object({
     slug: SlugSchema,
     title: z.string(),
     description: z.string().nullable(),
-    author: UserRefSchema,
+    author: UserRefSchema.extend({
+        avatarUrl: HttpUrlSchema.nullable().optional(),
+    }),
     coverUrl: HttpUrlSchema.nullable(),
     language: LanguageSchema,
     ageMin: z.int().min(0).max(BOOK_AGE_MAX).nullable(),

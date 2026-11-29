@@ -89,7 +89,7 @@ export const publicRepository = {
 
     async getBookBySlug(db: Queryable, slug: string): Promise<PublicBookRow | undefined> {
         const { rows } = await db.query<PublicBookRow>(
-            `SELECT b.id, b.description, b.visibility, b.deleted_at, b.taken_down_at, (u.status = 'ACTIVE') AS owner_active, v.id AS version_id, v.version_no, v.published_at, v.manifest_public_id, v.page_count, v.total_size_bytes, v.print_pdf_public_id, ${CARD_BOOK_COLUMNS}
+            `SELECT b.id, b.description, b.visibility, b.deleted_at, b.taken_down_at, (u.status = 'ACTIVE') AS owner_active, u.avatar_url AS author_avatar_url, v.id AS version_id, v.version_no, v.published_at, v.manifest_public_id, v.page_count, v.total_size_bytes, v.print_pdf_public_id, ${CARD_BOOK_COLUMNS}
             FROM books b
             JOIN users u ON u.id = b.owner_id
             LEFT JOIN book_versions v ON v.id = b.current_version_id

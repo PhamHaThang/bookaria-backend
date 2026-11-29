@@ -23,6 +23,7 @@ export interface AuthorRow {
 export interface PublicBookRow extends CardBookRow {
     id: string;
     description: string | null;
+    author_avatar_url: string | null;
     visibility: 'PRIVATE' | 'UNLISTED' | 'PUBLIC';
     deleted_at: Date | null;
     taken_down_at: Date | null;

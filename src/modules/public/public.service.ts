@@ -89,7 +89,11 @@ export const publicService = {
             slug: b.slug,
             title: b.title,
             description: b.description,
-            author: { id: b.owner_id, displayName: b.author_name },
+            author: {
+                id: b.owner_id,
+                displayName: b.author_name,
+                avatarUrl: b.author_avatar_url,
+            },
             coverUrl:
                 b.cover_thumbnail_url ??
                 (b.cover_public_id && b.cover_resource_type

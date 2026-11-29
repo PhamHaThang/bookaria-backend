@@ -179,8 +179,25 @@ suite('GET /public/books/:slug', () => {
             version: { id: s.versionId, versionNo: 1 },
             manifestUrl: `https://media.test/raw/manifests/${s.slug}.json`,
         });
-        expect(book.author.id).toBe(s.authorId);
+        expect(book.author).toEqual({ id: s.authorId, displayName: 'Tác giả', avatarUrl: null });
         expect(book.coverUrl).toBeNull();
+    });
+
+    it('includes the author avatarUrl when present', async () => {
+        const s = await shelve({
+            author: {
+                display_name: 'Cô Lan',
+                avatar_url: 'https://media.test/avatar/lan.png',
+            },
+        });
+        const res = await get(`/books/${s.slug}`);
+        expect(res.status).toBe(200);
+        const book = PublicBookSchema.parse(res.body.data);
+        expect(book.author).toEqual({
+            id: s.authorId,
+            displayName: 'Cô Lan',
+            avatarUrl: 'https://media.test/avatar/lan.png',
+        });
     });
 
     it('lists and opens books for adult readers', async () => {
