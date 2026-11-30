@@ -1,19 +1,372 @@
+import { env } from '../../config/env';
 import { pool } from '../../db';
+import { getMediaStorage } from '../../lib/storage';
+import type { AssetType } from '../../schema';
 import {
+    type AiChoiceAsset,
     type InteractionAiBody,
     InteractionAiResultSchema,
 } from '../../schema/api/interaction-ai.schema';
 import { AssetMetaSchema } from '../../schema/asset.schema';
 import { pageWidthMm } from '../../schema/marker.schema';
-import { SCENE_LIMITS } from '../../schema/scene.schema';
+import { PageSettingsSchema, SCENE_LIMITS } from '../../schema/scene.schema';
 import { AppError, fieldError } from '../../utils/api-error';
 import { assetsRepository } from '../assets/assets.repository';
 import { pagesRepository } from '../pages/pages.repository';
 import { type CapabilityAsset, proposeInteraction } from './generation';
 import { completeInteraction } from './provider';
+import { resolveVisionImages } from './vision';
 
 // shortcut: limits are per API process; use a shared limiter before deploying multiple replicas.
 const activeUsers = new Set<string>();
+const ASSET_QUERY_STOPWORDS = new Set([
+    'thêm',
+    'xóa',
+    'sửa',
+    'đổi',
+    'chỉnh',
+    'tạo',
+    'khi',
+    'vào',
+    'rời',
+    'trang',
+    'chạm',
+    'nếu',
+    'thì',
+    'giữa',
+    'trên',
+    'dưới',
+    'hiện',
+    'ẩn',
+    'phát',
+    'dừng',
+    'ngay',
+    'giây',
+    'phút',
+    'của',
+    'với',
+    'cho',
+    'một',
+    'hai',
+    'đối',
+    'tượng',
+    'luồng',
+    'màu',
+    'chữ',
+    'kích',
+    'thước',
+    'vị',
+    'trí',
+    'xoay',
+    'quay',
+    'tròn',
+    'vòng',
+    'quanh',
+    'chỗ',
+    'mãi',
+    'lặp',
+    'hạn',
+    'hiệu',
+    'ứng',
+    'chuyển',
+    'động',
+    'rung',
+    'lắc',
+    'nhảy',
+    'bay',
+    'trượt',
+    'lăn',
+    'rơi',
+    'nảy',
+    'nhún',
+    'phóng',
+    'thu',
+    'nhỏ',
+    'mờ',
+    'rõ',
+    'sáng',
+    'tối',
+    'trắng',
+    'đen',
+    'đỏ',
+    'xanh',
+    'vàng',
+    'tự',
+    'sau',
+    'trước',
+    'đồng',
+    'thời',
+    'nhanh',
+    'chậm',
+    'nhẹ',
+    'mạnh',
+    'liên',
+    'tục',
+    'đều',
+    'mượt',
+    'thật',
+    'trục',
+    'độ',
+    'góc',
+    'chiều',
+    'ngược',
+    'kim',
+    'hồ',
+    'và',
+    'hoặc',
+    'rồi',
+    'xong',
+    'theo',
+    'như',
+    'cùng',
+    'bằng',
+    'về',
+    'từ',
+    'tới',
+    'đến',
+    'trong',
+    'ngoài',
+    'bên',
+    'cạnh',
+    'lên',
+    'xuống',
+    'trái',
+    'phải',
+    'qua',
+    'lại',
+    'model',
+    'mô',
+    'hình',
+    'ảnh',
+    'video',
+    'âm',
+    'thanh',
+    'thư',
+    'viện',
+    'giúp',
+    'tôi',
+    'bạn',
+    'hãy',
+    'đặt',
+    'bật',
+    'tắt',
+    'sang',
+    'thành',
+    'này',
+    'đó',
+    'tất',
+    'cả',
+    'nữa',
+    'tiếp',
+    'cái',
+    'chiếc',
+    'nó',
+    'ấy',
+    'kia',
+    'đây',
+    'kìa',
+    'hơn',
+    'nhất',
+    'rất',
+    'quá',
+    'lắm',
+    'vừa',
+    'hơi',
+    'nhé',
+    'nhỉ',
+    'nào',
+    'đi',
+    'thế',
+    'vậy',
+]);
+
+const EXPLICIT_LIBRARY_INTENT =
+    /(?:^|[^\p{L}])(?:thêm|chèn|bổ\s+sung|gắn\s+thêm|đặt\s+thêm|tạo\s+thêm|thư\s+viện|chọn\s+mẫu|dùng\s+mẫu|mẫu\s+khác|tải\s+lên|nhạc\s+nền|thuyết\s+minh|lời\s+đọc|lồng\s+(?:tiếng|nhạc)|(?:đổi|thay)\s+(?:model|mô\s+hình|3d|ảnh|hình(?:\s+ảnh)?|video|âm\s+thanh|nhạc|mẫu|tài\s+nguyên)|sang\s+(?:model|mô\s+hình|ảnh|hình|video|âm\s+thanh|nhạc|mẫu)|(?:đặt|đưa)\s+[^\n,.?!]{1,40}\s+(?:lên|vào)\s+trang)(?:$|[^\p{L}])/iu;
+const LIBRARY_CLARIFICATION_PROMPT =
+    /(?:chọn\s+(?:một\s+)?(?:mẫu|tài\s+nguyên|model|mô\s+hình|hình\s+ảnh|ảnh|video|âm\s+thanh)|từ\s+thư\s+viện|thêm\s+(?:mẫu|model|mô\s+hình|ảnh|video|âm\s+thanh)|muốn\s+(?:thêm|chèn|dùng\s+mẫu|đổi\s+sang))/iu;
+
+function stripWireReferences(text: string) {
+    return text
+        .replace(/\n?Tham chiếu tác giả chọn:\s*\[[^\n]*$/giu, ' ')
+        .replace(/\{"id":[^}]+\}/g, ' ')
+        .replace(/https?:\/\/\S+/giu, ' ');
+}
+
+function normalizeLookupText(value: string) {
+    return value
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/đ/gi, 'd')
+        .toLowerCase()
+        .replace(/[^\p{L}\p{N}]+/gu, ' ')
+        .trim();
+}
+
+function matchesNamedEntity(term: string, names: string[]) {
+    const normalizedTerm = normalizeLookupText(term);
+    if (normalizedTerm.length < 2) return false;
+    const termTokens = normalizedTerm.split(' ').filter(Boolean);
+    return names.some((rawName) => {
+        const normalizedName = normalizeLookupText(rawName);
+        if (!normalizedName) return false;
+        if (
+            normalizedName === normalizedTerm ||
+            normalizedName.includes(normalizedTerm) ||
+            normalizedTerm.includes(normalizedName)
+        ) {
+            return true;
+        }
+        const nameTokens = normalizedName.split(' ').filter(Boolean);
+        return termTokens.every((token) => nameTokens.includes(token));
+    });
+}
+
+const NON_SELECTION_INTENT =
+    /(?:^|[^\p{L}])(?:xoay|quay|chuyển\s+động|hiệu\s+ứng|di\s+chuyển|rung|lắc|nhảy|bay|lặp\s+vô\s+hạn|khi\s+(?:vào|rời|chạm)|(?:hiện|ẩn)\s+)/iu;
+
+function hasAssetLibraryIntent(instruction: string, history?: InteractionAiBody['history']) {
+    const cleanInstruction = stripWireReferences(instruction);
+    if (EXPLICIT_LIBRARY_INTENT.test(cleanInstruction)) return true;
+    if (NON_SELECTION_INTENT.test(cleanInstruction)) return false;
+    const lastMessage = history?.at(-1);
+    return Boolean(
+        lastMessage?.role === 'assistant' && LIBRARY_CLARIFICATION_PROMPT.test(lastMessage.content),
+    );
+}
+
+function extractAssetSearchTerms(instruction: string) {
+    const cleaned = stripWireReferences(instruction);
+    const words = cleaned
+        .split(/[^\p{L}\p{N}-]+/u)
+        .map((word) => word.trim().toLowerCase())
+        .filter((word) => word.length >= 2 && !ASSET_QUERY_STOPWORDS.has(word));
+    const terms: string[] = [];
+    const seen = new Set<string>();
+    const add = (term: string) => {
+        if (term.length >= 2 && !seen.has(term)) {
+            seen.add(term);
+            terms.push(term);
+        }
+    };
+    for (let i = 0; i < words.length - 1; i++) {
+        add(`${words[i]} ${words[i + 1]}`);
+    }
+    for (const word of words) add(word);
+    return terms.slice(0, 10);
+}
+
+function requestedAssetTypes(instruction: string): AssetType[] {
+    const types: AssetType[] = [];
+    if (/(?:mô hình|model|\b3d\b)/iu.test(instruction)) types.push('MODEL');
+    if (/(?:hình ảnh|\bảnh\b|\bhình\b|image)/iu.test(instruction)) types.push('IMAGE');
+    if (/(?:video|phim)/iu.test(instruction)) types.push('VIDEO');
+    if (/(?:âm thanh|nhạc|lời đọc|giọng|audio)/iu.test(instruction)) types.push('AUDIO');
+    return types;
+}
+
+function validHttpUrl(value: string | null | undefined): string | null {
+    return typeof value === 'string' && /^https?:\/\//i.test(value.trim()) ? value.trim() : null;
+}
+
+function buildAssetPreview(
+    id: string,
+    row: {
+        type: AssetType;
+        name: string;
+        thumbnail_url?: string | null;
+        resource_type?: 'image' | 'video' | 'raw';
+        original_public_id?: string;
+        optimized_public_id?: string | null;
+        format?: string;
+    },
+    storage: ReturnType<typeof getMediaStorage>,
+): AiChoiceAsset {
+    const publicId = row.optimized_public_id ?? row.original_public_id;
+    const rawUrl =
+        storage && row.resource_type && publicId
+            ? storage.deliveryUrl({
+                  resourceType: row.resource_type,
+                  publicId,
+                  ...(row.format ? { format: row.format } : {}),
+              })
+            : undefined;
+    const url = validHttpUrl(rawUrl);
+    return {
+        id,
+        type: row.type,
+        name: row.name.slice(0, 150),
+        thumbnailUrl: validHttpUrl(row.thumbnail_url),
+        ...(url ? { url } : {}),
+    };
+}
+
+function matchAssetForChoice(choice: string, candidates: AiChoiceAsset[]) {
+    const clean = choice
+        .trim()
+        .replace(/^["“']|["”']$/gu, '')
+        .toLowerCase();
+    const typeHints: Record<string, AssetType> = {
+        '(mô hình)': 'MODEL',
+        '(ảnh)': 'IMAGE',
+        '(video)': 'VIDEO',
+        '(âm thanh)': 'AUDIO',
+    };
+    let hintedType: AssetType | undefined;
+    let stripped = clean;
+    for (const [suffix, type] of Object.entries(typeHints)) {
+        if (clean.endsWith(suffix)) {
+            hintedType = type;
+            stripped = clean.slice(0, -suffix.length).trim();
+            break;
+        }
+    }
+    const exact = candidates.find(
+        (asset) =>
+            (!hintedType || asset.type === hintedType) &&
+            asset.name.trim().toLowerCase() === stripped,
+    );
+    if (exact) return exact;
+    const partial = candidates.filter((asset) => {
+        if (hintedType && asset.type !== hintedType) return false;
+        const name = asset.name.trim().toLowerCase();
+        return name.length >= 2 && (stripped.includes(name) || name.includes(stripped));
+    });
+    return partial.length === 1 ? partial[0] : undefined;
+}
+
+export function resolveChoiceAssets(
+    output: { status: string; message?: string | undefined; choices?: string[] | undefined },
+    candidates: AiChoiceAsset[],
+    options: { allowProseFallback?: boolean } = {},
+): AiChoiceAsset[] | undefined {
+    if (output.status !== 'needs_clarification' || !candidates.length) return undefined;
+    const resolved: AiChoiceAsset[] = [];
+    const seen = new Set<string>();
+    const add = (asset: AiChoiceAsset, choice?: string) => {
+        if (seen.has(asset.id.toLowerCase()) || resolved.length >= 12) return;
+        seen.add(asset.id.toLowerCase());
+        resolved.push(choice ? { ...asset, choice } : asset);
+    };
+    for (const rawChoice of output.choices ?? []) {
+        const matched = matchAssetForChoice(rawChoice, candidates);
+        if (matched) add(matched, rawChoice);
+    }
+    if (
+        !resolved.length &&
+        options.allowProseFallback &&
+        !output.choices?.length &&
+        output.message &&
+        LIBRARY_CLARIFICATION_PROMPT.test(output.message)
+    ) {
+        const lowerMessage = output.message.toLowerCase();
+        const byLength = [...candidates].sort((a, b) => b.name.length - a.name.length);
+        for (const asset of byLength) {
+            const name = asset.name.trim().toLowerCase();
+            if (name.length >= 2 && lowerMessage.includes(name)) add(asset, asset.name);
+        }
+    }
+    return resolved.length ? resolved : undefined;
+}
 
 async function checkPage(userId: string, pageId: string, revision: number) {
     const page = await pagesRepository.getPageById(pool, userId, pageId);
@@ -60,8 +413,14 @@ export async function createInteractionProposal(
         !body.editor
     )
         throw fieldError('scene.interactions', 'Trang đã đạt giới hạn 50 luồng tương tác.');
-    if (activeUsers.has(userId) || activeUsers.size >= 2)
-        throw new AppError('RATE_LIMITED', 'AI đang xử lý yêu cầu khác. Vui lòng chờ.', {
+    if (activeUsers.has(userId))
+        throw new AppError(
+            'RATE_LIMITED',
+            'Bạn đang có một yêu cầu AI đang xử lý. Vui lòng chờ hoàn tất.',
+            { retryAfterSeconds: 5 },
+        );
+    if (activeUsers.size >= env.AI_MAX_CONCURRENT_REQUESTS)
+        throw new AppError('RATE_LIMITED', 'Hệ thống AI đang bận. Vui lòng thử lại sau.', {
             retryAfterSeconds: 10,
         });
     activeUsers.add(userId);
@@ -83,15 +442,74 @@ export async function createInteractionProposal(
                 add(object.presentation.imageAssetId, 'IMAGE');
         }
         for (const id of body.audioAssetIds) add(id, 'AUDIO');
+        const effectivePageSettings =
+            body.editor?.pageSettings ?? PageSettingsSchema.parse(page.settings);
+        if (effectivePageSettings.backgroundAudioAssetId)
+            add(effectivePageSettings.backgroundAudioAssetId, 'AUDIO');
+        if (effectivePageSettings.narrationAssetId)
+            add(effectivePageSettings.narrationAssetId, 'AUDIO');
+        const sceneAssetIds = new Set([...required.keys()].map((id) => id.toLowerCase()));
         for (const id of body.editor?.assetIds ?? [])
             if (!required.has(id)) required.set(id, undefined);
-        const [availableAssets, pages, geometry] = await Promise.all([
+        const libraryIntent = Boolean(
+            body.editor &&
+                !body.editor.selectedRuleId &&
+                hasAssetLibraryIntent(body.instruction, body.history),
+        );
+        const canSearchLibrary = Boolean(
+            body.editor &&
+                !body.editor.selectedRuleId &&
+                (libraryIntent || !body.editor.selectedObjectId),
+        );
+        const rawSearchTerms = canSearchLibrary ? extractAssetSearchTerms(body.instruction) : [];
+        const sceneObjectNames = body.scene.objects.flatMap((object) =>
+            object.name ? [object.name] : [],
+        );
+        const searchTerms = libraryIntent
+            ? rawSearchTerms
+            : rawSearchTerms.filter((term) => !matchesNamedEntity(term, sceneObjectNames));
+        const assetTypes = libraryIntent ? requestedAssetTypes(body.instruction) : [];
+        const [availableAssets, rawDiscoveredAssets, pages, geometry] = await Promise.all([
             assetsRepository.readyAssetMetadata(pool, userId, [...required.keys()]),
+            searchTerms.length || assetTypes.length
+                ? assetsRepository.searchReadyAssetMetadata(
+                      pool,
+                      userId,
+                      searchTerms,
+                      12,
+                      assetTypes,
+                  )
+                : [],
             body.editor ? pagesRepository.getPages(pool, page.book_id) : [],
             body.editor ? pagesRepository.getBookGeometry(pool, page.book_id) : undefined,
         ]);
+        const scenePlacedAssetNames = body.scene.objects.flatMap((object) => {
+            const names: string[] = object.name ? [object.name] : [];
+            if ('assetId' in object) {
+                const asset = availableAssets.find(
+                    (row) => row.id.toLowerCase() === object.assetId.toLowerCase(),
+                );
+                if (asset) names.push(asset.name);
+            }
+            return names;
+        });
+        const discoveredAssets = libraryIntent
+            ? rawDiscoveredAssets
+            : rawDiscoveredAssets.filter(
+                  (asset) =>
+                      !rawSearchTerms.some(
+                          (term) =>
+                              matchesNamedEntity(term, [asset.name]) &&
+                              matchesNamedEntity(term, scenePlacedAssetNames),
+                      ),
+              );
+        const explicitEditorAssetIds = new Set(
+            (body.editor?.assetIds ?? []).map((id) => id.toLowerCase()),
+        );
         const byId = new Map(availableAssets.map((asset) => [asset.id, asset]));
+        const storage = getMediaStorage();
         const assets: CapabilityAsset[] = [];
+        const candidateAssets: AiChoiceAsset[] = [];
         for (const [id, type] of required) {
             const asset = byId.get(id.toLowerCase());
             if (!asset || (type && asset.type !== type))
@@ -106,22 +524,70 @@ export async function createInteractionProposal(
                 name: asset.name.slice(0, 100),
                 animations: asset.type === 'MODEL' ? (meta.animations ?? []) : [],
             });
+            if (
+                libraryIntent ||
+                (explicitEditorAssetIds.has(id.toLowerCase()) &&
+                    !sceneAssetIds.has(id.toLowerCase()))
+            ) {
+                candidateAssets.push(buildAssetPreview(id, asset, storage));
+            }
         }
+        const includedIds = new Set([...required.keys()].map((id) => id.toLowerCase()));
+        for (const asset of discoveredAssets) {
+            if (assets.length >= 24) break;
+            if (includedIds.has(asset.id.toLowerCase())) continue;
+            includedIds.add(asset.id.toLowerCase());
+            const meta = AssetMetaSchema.parse(asset.meta);
+            assets.push({
+                id: asset.id,
+                type: asset.type,
+                name: asset.name.slice(0, 100),
+                animations: asset.type === 'MODEL' ? (meta.animations ?? []) : [],
+            });
+            candidateAssets.push(buildAssetPreview(asset.id, asset, storage));
+        }
+        const visionImages = body.editor
+            ? await resolveVisionImages({
+                  instruction: body.instruction,
+                  editor: body.editor,
+                  pageImagePublicId: page.img_original_public_id,
+                  storage: getMediaStorage(),
+                  signal,
+              })
+            : [];
         const context = {
             scene: body.scene,
             assets,
+            ...(visionImages.length ? { visionImages } : {}),
             ...(body.editor
                 ? {
                       editor: {
                           variables: body.editor.variables,
-                          pages: pages.map(({ id, title }) => ({ id, title })),
+                          pages: pages.map(({ id, title }, index) => ({
+                              id,
+                              pageNumber: index + 1,
+                              title,
+                              ...(id === pageId ? { current: true } : {}),
+                          })),
                           hasMarker: page.marker_mode !== 'NONE',
+                          pageSettings: effectivePageSettings,
+                          pageTitle:
+                              body.editor.pageTitle !== undefined
+                                  ? body.editor.pageTitle
+                                  : page.title,
+                          ...(body.editor.objectBounds
+                              ? { objectBounds: body.editor.objectBounds }
+                              : {}),
                           ...(geometry
                               ? {
                                     pageWidthMm: pageWidthMm(
                                         geometry.page_format,
                                         Number(geometry.page_width_mm),
                                     ),
+                                    ...(Number.isFinite(Number(geometry.page_aspect)) &&
+                                    Number(geometry.page_aspect) > 0
+                                        ? { pageAspect: Number(geometry.page_aspect) }
+                                        : {}),
                                 }
                               : {}),
                           selectedRuleId: body.editor.selectedRuleId,
@@ -147,8 +613,15 @@ export async function createInteractionProposal(
             conversation,
         );
         await checkPage(userId, pageId, body.revision);
+        const choiceAssets =
+            result.output.status === 'needs_clarification'
+                ? resolveChoiceAssets(result.output, candidateAssets, {
+                      allowProseFallback: libraryIntent,
+                  })
+                : undefined;
         return InteractionAiResultSchema.parse({
             ...result.output,
+            ...(choiceAssets ? { choiceAssets } : {}),
             usage: result.usage,
             revision: body.revision,
         });

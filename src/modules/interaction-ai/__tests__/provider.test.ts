@@ -106,4 +106,43 @@ describe('bounded OpenAI-compatible provider', () => {
         await expect(completeInteraction([])).rejects.toMatchObject({ code: 'AI_UNAVAILABLE' });
         expect(fetcher).toHaveBeenCalledTimes(2);
     });
+    it('streams multimodal vision requests via SSE and reads streamed content and usage', async () => {
+        const sse = [
+            'data: {"model":"gpt-vision","choices":[{"delta":{"content":"{\\"status\\":"}}]}\n\n',
+            'data: {"model":"gpt-vision","choices":[{"delta":{"content":"\\"answer\\",\\"message\\":\\"Xin chào\\"}"}}]}\n\n',
+            'data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\n',
+            'data: {"choices":[],"usage":{"prompt_tokens":310,"completion_tokens":14}}\n\n',
+            'data: [DONE]\n\n',
+        ].join('');
+        const fetcher = vi.fn().mockResolvedValue(
+            new Response(sse, {
+                status: 200,
+                headers: { 'Content-Type': 'text/event-stream; charset=utf-8' },
+            }),
+        );
+        vi.stubGlobal('fetch', fetcher);
+        const result = await completeInteraction([
+            {
+                role: 'user',
+                content: [
+                    { type: 'text', text: 'Gợi ý' },
+                    {
+                        type: 'image_url',
+                        image_url: { url: 'data:image/jpeg;base64,/9j/4AAQ', detail: 'low' },
+                    },
+                ],
+            },
+        ]);
+        expect(result).toEqual({
+            text: '{"status":"answer","message":"Xin chào"}',
+            model: 'gpt-vision',
+            inputTokens: 310,
+            outputTokens: 14,
+        });
+        const body = JSON.parse(fetcher.mock.calls[0]?.[1].body);
+        expect(body).toMatchObject({
+            stream: true,
+            stream_options: { include_usage: true },
+        });
+    });
 });

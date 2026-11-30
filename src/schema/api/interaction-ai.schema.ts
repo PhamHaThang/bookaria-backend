@@ -1,5 +1,6 @@
 import { z } from 'zod';
-import { IdSchema, SceneIdSchema } from '../common.schema';
+import { HttpUrlSchema, IdSchema, SceneIdSchema } from '../common.schema';
+import { AssetTypeSchema, LightingPresetSchema } from '../enums.schema';
 import {
     ActionSchema,
     AudioObjectSchema,
@@ -9,6 +10,7 @@ import {
     LabelObjectSchema,
     ModelControlSchema,
     ModelObjectSchema,
+    PageSettingsSchema,
     SCENE_LIMITS,
     type SceneObject,
     SceneObjectSchema,
@@ -62,6 +64,20 @@ const flowCandidate = z.strictObject({
     onRetrigger: z.enum(['ignore', 'restart']).optional(),
     enabled: z.boolean().optional(),
     stepIds: z.array(SceneIdSchema.nullable()).max(SCENE_LIMITS.maxActionsPerRule).optional(),
+    movementLoop: z
+        .strictObject({
+            startIndex: z
+                .int()
+                .min(0)
+                .max(SCENE_LIMITS.maxActionsPerRule - 1),
+            endIndex: z
+                .int()
+                .min(0)
+                .max(SCENE_LIMITS.maxActionsPerRule - 1),
+            pauseMs: z.int().min(0).max(SCENE_LIMITS.maxDelayMs).default(0),
+        })
+        .nullable()
+        .optional(),
     edges: z
         .array(
             z.strictObject({
@@ -319,7 +335,11 @@ export function applyAiObjectEdits(
         const textObject = before.type === 'text' || before.type === 'label' ? before : undefined;
         if ((text !== undefined || style || presentation !== undefined) && !textObject)
             throw new Error('Chỉ có thể sửa nội dung và kiểu chữ của văn bản hoặc chú thích.');
-        if (presentation && presentation.kind !== textObject?.presentation?.kind)
+        if (
+            presentation &&
+            textObject?.presentation &&
+            presentation.kind !== textObject.presentation.kind
+        )
             throw new Error('Thiết lập phải phù hợp với kiểu văn bản hiện tại.');
         if (
             (style?.font !== undefined || style?.bold !== undefined) &&
@@ -405,6 +425,14 @@ const removalFields = {
     removeObjectIds: z.array(SceneIdSchema).max(12).optional(),
     removeRuleIds: z.array(SceneIdSchema).max(6).optional(),
 };
+const pageSettingsPatch = z
+    .strictObject({
+        backgroundAudioAssetId: IdSchema.nullable().optional(),
+        backgroundLoop: z.boolean().optional(),
+        narrationAssetId: IdSchema.nullable().optional(),
+        lighting: LightingPresetSchema.optional(),
+    })
+    .refine((patch) => Object.keys(patch).length > 0, 'Cần ít nhất một thiết lập trang cần đổi.');
 const hasEdits = (plan: {
     rules: unknown[];
     variables: unknown[];
@@ -412,6 +440,8 @@ const hasEdits = (plan: {
     objectAdds?: unknown[] | undefined;
     removeObjectIds?: unknown[] | undefined;
     removeRuleIds?: unknown[] | undefined;
+    pageSettings?: unknown;
+    pageTitle?: string | null | undefined;
 }) =>
     [
         plan.rules,
@@ -420,7 +450,9 @@ const hasEdits = (plan: {
         plan.objectAdds,
         plan.removeObjectIds,
         plan.removeRuleIds,
-    ].some((changes) => !!changes?.length);
+    ].some((changes) => !!changes?.length) ||
+    Boolean(plan.pageSettings) ||
+    plan.pageTitle !== undefined;
 const emptyPlanMessage = 'Đề xuất cần có ít nhất một thay đổi.';
 
 export const InteractionAiEditOutputSchema = z
@@ -433,6 +465,8 @@ export const InteractionAiEditOutputSchema = z
             .array(z.union([objectAdd, objectCopy]))
             .max(12)
             .optional(),
+        pageSettings: pageSettingsPatch.optional(),
+        pageTitle: z.string().trim().max(200).nullable().optional(),
         ...removalFields,
     })
     .refine(hasEdits, emptyPlanMessage);
@@ -450,6 +484,8 @@ export const InteractionAiPlanSchema = z
         variables: WorkflowVariablesSchema,
         objectEdits: objectEdits.optional(),
         objectAdds: z.array(SceneObjectSchema).max(12).optional(),
+        pageSettings: pageSettingsPatch.optional(),
+        pageTitle: z.string().trim().max(200).nullable().optional(),
         ...removalFields,
     })
     .refine(hasEdits, emptyPlanMessage);
@@ -489,6 +525,25 @@ export const InteractionAiBodySchema = z.strictObject({
             selectedRuleId: SceneIdSchema.optional(),
             selectedObjectId: SceneIdSchema.optional(),
             assetIds: z.array(IdSchema).max(16).optional(),
+            pageSettings: PageSettingsSchema.optional(),
+            pageTitle: z.string().trim().max(200).nullable().optional(),
+            objectBounds: z
+                .record(
+                    SceneIdSchema,
+                    z.tuple([
+                        z.number().positive().max(20),
+                        z.number().positive().max(20),
+                        z.number().positive().max(20),
+                    ]),
+                )
+                .refine((bounds) => Object.keys(bounds).length <= SCENE_LIMITS.hardMaxObjects)
+                .optional(),
+            canvasSnapshot: z
+                .string()
+                .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/)
+                .max(200_000)
+                .optional(),
+            vision: z.enum(['auto', 'off']).optional(),
         })
         .refine(({ selectedRuleId, selectedObjectId }) => !(selectedRuleId && selectedObjectId))
         .optional(),
@@ -512,12 +567,24 @@ export const InteractionAiUsageSchema = z.object({
         'bookaria-editor-v9',
         'bookaria-editor-v10',
         'bookaria-editor-v11',
+        'bookaria-editor-v12',
+        'bookaria-editor-v13',
     ]),
     attempts: z.int().min(1).max(2),
     latencyMs: z.number().nonnegative(),
     inputTokens: z.int().nonnegative().nullable(),
     outputTokens: z.int().nonnegative().nullable(),
 });
+export const AiChoiceAssetSchema = z.object({
+    id: IdSchema,
+    type: AssetTypeSchema,
+    name: z.string().max(150),
+    thumbnailUrl: HttpUrlSchema.nullable(),
+    url: HttpUrlSchema.optional(),
+    choice: z.string().max(160).optional(),
+});
+export type AiChoiceAsset = z.infer<typeof AiChoiceAssetSchema>;
+
 export const InteractionAiResultSchema = z.discriminatedUnion('status', [
     InteractionAiAnswerSchema.extend({
         revision: z.int().min(0),
@@ -539,6 +606,7 @@ export const InteractionAiResultSchema = z.discriminatedUnion('status', [
         status: z.enum(['needs_clarification', 'unsupported', 'invalid']),
         message: z.string().max(1000),
         choices: z.array(z.string().max(160)).max(4).optional(),
+        choiceAssets: z.array(AiChoiceAssetSchema).max(12).optional(),
         revision: z.int().min(0),
         usage: InteractionAiUsageSchema,
     }),

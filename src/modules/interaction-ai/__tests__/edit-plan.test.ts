@@ -490,7 +490,8 @@ describe('editor plan compiler', () => {
         if (!context.editor) throw new Error('Editor context missing');
         const editor = { ...context.editor, selectedRuleId: 'rule-0' };
         const messages = generationMessages('Đổi tên luồng này', { ...context, scene, editor });
-        const request = JSON.parse(messages[1]?.content ?? '{}');
+        const content = messages[1]?.content;
+        const request = JSON.parse(typeof content === 'string' ? content : '{}');
         expect(request.interactions).toHaveLength(25);
         expect(request.interactions[0].actions).toHaveLength(20);
         expect(request.interactions[1]).not.toHaveProperty('actions');
@@ -595,5 +596,205 @@ describe('editor plan compiler', () => {
         const result = validateCandidate(text, context);
         expect(result.ok).toBe(false);
         if (!result.ok) expect(result.errors.join(' ')).toContain(reason);
+    });
+
+    it('updates pageSettings and pageTitle atomically with audio verification and scope guards', () => {
+        const bgmId = '33333333-3333-4333-8333-333333333333';
+        const voiceId = '44444444-4444-4444-8444-444444444444';
+        const nonAudioId = '55555555-5555-4555-8555-555555555555';
+        const fullEditor: NonNullable<GenerationContext['editor']> = {
+            variables: [],
+            pages: [{ id: pageId, title: 'Trang tiếp' }],
+            hasMarker: true,
+            pageWidthMm: 210,
+            pageAspect: Math.SQRT2,
+            pageSettings: {
+                lighting: 'neutral',
+                backgroundAudioAssetId: null,
+                backgroundLoop: true,
+                narrationAssetId: null,
+            },
+            pageTitle: 'Trang cũ',
+            objectBounds: { card: [0.4, 0.2, 0.01] },
+        };
+        const fullContext: GenerationContext = {
+            ...context,
+            assets: [
+                { id: bgmId, name: 'Nhạc rừng', type: 'AUDIO', animations: [] },
+                { id: voiceId, name: 'Thuyết minh', type: 'AUDIO', animations: [] },
+                { id: nonAudioId, name: 'Mô hình', type: 'MODEL', animations: [] },
+            ],
+            editor: fullEditor,
+        };
+        const valid = validateCandidate(
+            JSON.stringify({
+                status: 'edit_plan',
+                rules: [],
+                pageTitle: 'Rừng xanh',
+                pageSettings: {
+                    lighting: 'warm',
+                    backgroundAudioAssetId: bgmId,
+                    backgroundLoop: false,
+                    narrationAssetId: voiceId,
+                },
+            }),
+            fullContext,
+        );
+        if (!valid.ok || valid.output.status !== 'edit_plan')
+            throw new Error(JSON.stringify(valid));
+        expect(valid.output.plan.pageTitle).toBe('Rừng xanh');
+        expect(valid.output.plan.pageSettings).toEqual({
+            lighting: 'warm',
+            backgroundAudioAssetId: bgmId,
+            backgroundLoop: false,
+            narrationAssetId: voiceId,
+        });
+        const prompt = generationMessages('Đổi không gian trang', fullContext)[1]?.content ?? '';
+        expect(prompt).toContain(`"pageAspect":${Math.SQRT2}`);
+        expect(prompt).toContain('"bounds":[0.4,0.2,0.01]');
+        expect(prompt).toContain('"pageTitle":"Trang cũ"');
+        for (const invalid of [
+            { pageSettings: { backgroundAudioAssetId: nonAudioId } },
+            { pageSettings: { lighting: 'neutral' } },
+            { pageTitle: 'Trang cũ' },
+        ]) {
+            expect(
+                validateCandidate(
+                    JSON.stringify({ status: 'edit_plan', rules: [], ...invalid }),
+                    fullContext,
+                ).ok,
+            ).toBe(false);
+        }
+        const scopedObj: GenerationContext = {
+            ...fullContext,
+            editor: { ...fullEditor, selectedObjectId: 'card' },
+        };
+        expect(
+            validateCandidate(
+                JSON.stringify({
+                    status: 'edit_plan',
+                    rules: [],
+                    pageSettings: { lighting: 'warm' },
+                }),
+                scopedObj,
+            ).ok,
+        ).toBe(false);
+    });
+
+    it('creates, updates and disables movementLoop safely and allows styling plain text', () => {
+        const plainContext: GenerationContext = {
+            ...context,
+            scene: SceneSchema.parse({
+                schemaVersion: 1,
+                objects: [
+                    {
+                        id: 'card',
+                        type: 'text',
+                        text: 'Tiêu đề',
+                        transform: {
+                            position: [-0.2, 0.1, 0],
+                            rotation: [0, 0, 0],
+                            scale: [1, 1, 1],
+                        },
+                    },
+                ],
+            }),
+        };
+        const created = validateCandidate(
+            JSON.stringify({
+                status: 'edit_plan',
+                objectEdits: [
+                    {
+                        objectId: 'card',
+                        presentation: { kind: 'bubble', title: 'Hướng dẫn', background: '#fff7ed' },
+                    },
+                ],
+                rules: [
+                    {
+                        name: 'Bay qua lại lặp vô hạn',
+                        trigger: { type: 'onPageEnter' },
+                        actions: [
+                            {
+                                type: 'transformTo',
+                                objectId: 'card',
+                                position: [0.2, 0.1, 0],
+                                durationMs: 600,
+                            },
+                            { type: 'wait', ms: 200 },
+                            {
+                                type: 'transformTo',
+                                objectId: 'card',
+                                position: [-0.2, 0.1, 0],
+                                durationMs: 600,
+                            },
+                        ],
+                        movementLoop: { startIndex: 0, endIndex: 2, pauseMs: 400 },
+                    },
+                ],
+            }),
+            plainContext,
+        );
+        if (!created.ok || created.output.status !== 'edit_plan')
+            throw new Error(JSON.stringify(created));
+        const editedCard = applyAiObjectEdits(
+            plainContext.scene.objects,
+            created.output.plan.objectEdits ?? [],
+        )[0];
+        expect(editedCard).toMatchObject({
+            presentation: { kind: 'bubble', title: 'Hướng dẫn', background: '#fff7ed' },
+        });
+        const loopRule = created.output.plan.rules[0]?.rule;
+        if (!loopRule) throw new Error('Expected compiled loop rule');
+        expect(loopRule.workflow?.edges).toHaveLength(3);
+        expect(loopRule.movementLoop).toEqual({
+            startId: 'action-0',
+            endId: 'action-2',
+            pauseMs: 400,
+            initial: { position: [-0.2, 0.1, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        });
+        const disabled = validateCandidate(
+            JSON.stringify({
+                status: 'edit_plan',
+                rules: [
+                    {
+                        replaceId: loopRule.id,
+                        name: loopRule.name,
+                        trigger: loopRule.trigger,
+                        actions: loopRule.actions,
+                        movementLoop: null,
+                    },
+                ],
+            }),
+            {
+                ...plainContext,
+                scene: { ...plainContext.scene, interactions: [loopRule] },
+            },
+        );
+        if (!disabled.ok || disabled.output.status !== 'edit_plan')
+            throw new Error(JSON.stringify(disabled));
+        expect(disabled.output.plan.rules[0]?.rule.movementLoop).toBeUndefined();
+        expect(
+            validateCandidate(
+                JSON.stringify({
+                    status: 'edit_plan',
+                    rules: [
+                        {
+                            name: 'Sai trigger',
+                            trigger: { type: 'onPageLeave' },
+                            actions: [
+                                {
+                                    type: 'transformTo',
+                                    objectId: 'card',
+                                    position: [0.2, 0, 0],
+                                    durationMs: 400,
+                                },
+                            ],
+                            movementLoop: { startIndex: 0, endIndex: 0, pauseMs: 0 },
+                        },
+                    ],
+                }),
+                plainContext,
+            ).ok,
+        ).toBe(false);
     });
 });

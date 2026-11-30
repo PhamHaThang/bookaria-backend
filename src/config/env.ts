@@ -64,6 +64,7 @@ const envSchema = z
             .default(''),
         AI_MODEL: z.string().trim().max(200).default(''),
         AI_TIMEOUT_MS: z.coerce.number().int().min(1000).max(120000).default(40000),
+        AI_MAX_CONCURRENT_REQUESTS: z.coerce.number().int().min(1).max(200).default(20),
         ZEROTTS_URL: z
             .union([
                 z.literal(''),

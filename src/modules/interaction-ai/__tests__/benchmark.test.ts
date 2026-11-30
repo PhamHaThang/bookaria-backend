@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { compareCase } from '../../../../research/interaction-ai/benchmark';
 import { cases } from '../../../../research/interaction-ai/cases';
 import { challengeCases } from '../../../../research/interaction-ai/challenge-cases';
+import { editorCases } from '../../../../research/interaction-ai/editor-cases';
 import { evaluateBehavior } from '../../../../research/interaction-ai/evaluate.mjs';
 import { validateCandidate } from '../generation';
 
@@ -139,5 +140,18 @@ describe('benchmark infrastructure (synthetic self-check, not model results)', (
             true,
         ]);
         expect(result.configurations.map((config) => config.calls)).toEqual([1, 2, 2]);
+    });
+
+    it('validates all authored studio editor benchmark cases (bookaria-editor-v13)', () => {
+        expect(editorCases.length).toBeGreaterThanOrEqual(16);
+        expect(new Set(editorCases.map((item) => item.id)).size).toBe(editorCases.length);
+        for (const item of editorCases) {
+            const check = validateCandidate(JSON.stringify(item.fixture), item.context);
+            expect(check.ok, item.id).toBe(true);
+            if (!check.ok) continue;
+            if (check.output.status === 'edit_plan') {
+                item.assertPlan?.(check.output.plan, item.context);
+            }
+        }
     });
 });

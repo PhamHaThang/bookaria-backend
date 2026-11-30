@@ -7,11 +7,13 @@ import {
     generateAttempt,
     generationMessages,
     PROMPT_VERSION,
+    proposeInteraction,
     repairMessages,
 } from '../../src/modules/interaction-ai/generation';
 import { completeInteraction } from '../../src/modules/interaction-ai/provider';
 import { type BenchmarkCase, cases } from './cases';
 import { challengeCases } from './challenge-cases';
+import { editorCases } from './editor-cases';
 import { evaluateBehavior } from './evaluate.mjs';
 
 export async function compareCase(testCase: BenchmarkCase, complete: Complete) {
@@ -68,10 +70,136 @@ export async function compareCase(testCase: BenchmarkCase, complete: Complete) {
 }
 
 const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
+
+async function runEditorSuite(args: string[], limit: number) {
+    const selected = editorCases.slice(0, limit);
+    if (!args.includes('--run')) {
+        console.log(
+            JSON.stringify(
+                {
+                    mode: 'dry-run',
+                    suite: 'editor',
+                    promptVersion: 'bookaria-editor-v13',
+                    selected: selected.length,
+                    maximumProviderCalls: selected.length * 2,
+                    model: env.AI_MODEL || 'not-configured',
+                    sendsRequests: false,
+                },
+                null,
+                2,
+            ),
+        );
+        return;
+    }
+    const output = args.find((arg) => arg.startsWith('--out='))?.slice(6);
+    const local = ['localhost', '127.0.0.1', '[::1]'].includes(new URL(env.AI_BASE_URL).hostname);
+    if (!output || !env.AI_MODEL || (!local && !env.AI_API_KEY))
+        throw new Error(
+            'Set AI_MODEL and AI_API_KEY on backend, and supply --out=<new-file.jsonl>.',
+        );
+    await writeFile(
+        output,
+        `${JSON.stringify({ type: 'manifest', suite: 'editor', model: env.AI_MODEL, endpoint: new URL(env.AI_BASE_URL).origin, promptVersion: 'bookaria-editor-v13', checks: selected.length, startedAt: new Date().toISOString() })}\n`,
+        { flag: 'wx' },
+    );
+    let passed = 0;
+    let firstAttemptPassed = 0;
+    const latencies: number[] = [];
+    let totalInputTokens = 0;
+    let totalOutputTokens = 0;
+    let hasUnknownTokens = false;
+    const byCategory: Record<string, { passed: number; total: number }> = {};
+
+    for (const [index, item] of selected.entries()) {
+        const categoryStats = byCategory[item.category] ?? { passed: 0, total: 0 };
+        byCategory[item.category] = categoryStats;
+        categoryStats.total++;
+        try {
+            const response = await proposeInteraction(
+                completeInteraction,
+                item.instruction,
+                item.context,
+            );
+            latencies.push(Math.round(response.usage.latencyMs));
+            if (response.usage.inputTokens === null || response.usage.outputTokens === null) {
+                hasUnknownTokens = true;
+            } else {
+                totalInputTokens += response.usage.inputTokens;
+                totalOutputTokens += response.usage.outputTokens;
+            }
+            const expectedStatus = item.fixture.status;
+            let ok = response.output.status === expectedStatus;
+            let reason: string | undefined = ok
+                ? undefined
+                : `expected ${String(expectedStatus)}, got ${response.output.status}`;
+            if (ok && response.output.status === 'edit_plan' && item.assertPlan) {
+                try {
+                    item.assertPlan(response.output.plan, item.context);
+                } catch (error) {
+                    ok = false;
+                    reason = error instanceof Error ? error.message : 'assertion failed';
+                }
+            }
+            if (ok) {
+                passed++;
+                categoryStats.passed++;
+                if (response.usage.attempts === 1) firstAttemptPassed++;
+            }
+            await appendFile(
+                output,
+                `${JSON.stringify({ type: 'case', id: item.id, category: item.category, passed: ok, ...(reason ? { reason } : {}), output: response.output, usage: response.usage })}\n`,
+            );
+            console.log(
+                `${index + 1}/${selected.length}: ${item.id} -> ${ok ? 'PASS' : `FAIL (${reason})`} [${Math.round(response.usage.latencyMs)}ms, attempts=${response.usage.attempts}, in=${response.usage.inputTokens ?? '?'}, out=${response.usage.outputTokens ?? '?'}]`,
+            );
+        } catch (error) {
+            const reason = error instanceof Error ? error.message : 'provider error';
+            await appendFile(
+                output,
+                `${JSON.stringify({ type: 'case', id: item.id, category: item.category, passed: false, error: reason })}\n`,
+            );
+            console.log(`${index + 1}/${selected.length}: ${item.id} -> ERROR (${reason})`);
+        }
+    }
+    const sorted = [...latencies].sort((a, b) => a - b);
+    const percentile = (p: number) =>
+        sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * p))] : null;
+    const summary = {
+        type: 'summary',
+        model: env.AI_MODEL,
+        promptVersion: 'bookaria-editor-v13',
+        passed,
+        total: selected.length,
+        firstAttemptPassed,
+        byCategory,
+        latencyMs: {
+            avg: latencies.length
+                ? Math.round(latencies.reduce((a, b) => a + b, 0) / latencies.length)
+                : null,
+            p50: percentile(0.5),
+            p95: percentile(0.95),
+            min: sorted[0] ?? null,
+            max: sorted.at(-1) ?? null,
+        },
+        tokens: hasUnknownTokens
+            ? null
+            : {
+                  totalInput: totalInputTokens,
+                  totalOutput: totalOutputTokens,
+                  avgInput: Math.round(totalInputTokens / selected.length),
+                  avgOutput: Math.round(totalOutputTokens / selected.length),
+              },
+    };
+    await appendFile(output, `${JSON.stringify(summary)}\n`);
+    console.log(JSON.stringify(summary, null, 2));
+}
+
 export async function main(args: string[]) {
+    const suite = args.find((arg) => arg.startsWith('--suite='))?.split('=')[1];
     const split = args.find((arg) => arg.startsWith('--split='))?.split('=')[1] ?? 'dev';
     const repeats = Number(args.find((arg) => arg.startsWith('--repeats='))?.split('=')[1] ?? '1');
     const limit = Number(args.find((arg) => arg.startsWith('--limit='))?.split('=')[1] ?? '120');
+    if (suite === 'editor') return runEditorSuite(args, limit);
     if (
         !['dev', 'test', 'challenge'].includes(split) ||
         !Number.isInteger(repeats) ||

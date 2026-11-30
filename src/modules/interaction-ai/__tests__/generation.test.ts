@@ -1,11 +1,14 @@
 import { describe, expect, it, vi } from 'vitest';
 import { InteractionAiBodySchema } from '../../../schema/api/interaction-ai.schema';
 import { SceneSchema } from '../../../schema/scene.schema';
+import { AppError } from '../../../utils/api-error';
 import {
     type Completion,
     type GenerationContext,
+    generateAttempt,
     generationMessages,
     proposeInteraction,
+    repairMessages,
     validateCandidate,
 } from '../generation';
 
@@ -214,7 +217,8 @@ describe('AI generation boundaries', () => {
     });
     it('does not include URLs, scene text, existing rule bodies or evaluation answers in prompts', () => {
         const messages = generationMessages('Chạm Rùa', context);
-        const data = JSON.parse(messages[1]?.content ?? 'null');
+        const content = messages[1]?.content;
+        const data = JSON.parse(typeof content === 'string' ? content : 'null');
         expect(data.objects[1].text).toBeUndefined();
         expect(data.interactions).toBeUndefined();
         expect(data.expected).toBeUndefined();
@@ -343,4 +347,187 @@ describe('AI generation boundaries', () => {
             expect(complete).toHaveBeenCalledTimes(1);
         },
     );
+    it('compacts and specializes editor schemas by selected scope while keeping linear easing guidance', () => {
+        const scopedScene = SceneSchema.parse({
+            ...context.scene,
+            interactions: [
+                {
+                    id: 'r1',
+                    name: 'Chờ',
+                    trigger: { type: 'onPageEnter' },
+                    actions: [{ type: 'wait', ms: 500 }],
+                },
+            ],
+        });
+        const pageMsgs = generationMessages('Quay đều mô hình', {
+            ...context,
+            scene: scopedScene,
+            editor: { variables: [], pages: [], hasMarker: false },
+        });
+        const ruleMsgs = generationMessages('Đổi thành 2 giây', {
+            ...context,
+            scene: scopedScene,
+            editor: { variables: [], pages: [], hasMarker: false, selectedRuleId: 'r1' },
+        });
+        const objMsgs = generationMessages('Đổi tên', {
+            ...context,
+            scene: scopedScene,
+            editor: { variables: [], pages: [], hasMarker: false, selectedObjectId: 'turtle' },
+        });
+        expect(pageMsgs[0]?.content).toContain('linear');
+        expect(pageMsgs[0]?.content).toContain('"pageSettings"');
+        expect(pageMsgs[0]?.content).toContain('"movementLoop"');
+        expect(pageMsgs[0]?.content).not.toContain('([0-9a-fA-F]{8}');
+        expect(ruleMsgs[0]?.content.length).toBeLessThan(pageMsgs[0]?.content.length ?? 0);
+        expect(ruleMsgs[0]?.content).not.toContain('"objectEdits"');
+        expect(ruleMsgs[0]?.content).not.toContain('"objectAdds"');
+        expect(ruleMsgs[0]?.content).not.toContain('"pageSettings"');
+        expect(objMsgs[0]?.content.length).toBeLessThan(pageMsgs[0]?.content.length ?? 0);
+        expect(objMsgs[0]?.content).not.toContain('"variables"');
+        expect(objMsgs[0]?.content).not.toContain('"playAudio"');
+        expect(objMsgs[0]?.content).not.toContain('"pageSettings"');
+    });
+    it('attaches multimodal vision parts only when visionImages exist and falls back cleanly on text-only models', async () => {
+        const largeFakeImage = `data:image/jpeg;base64,${'A'.repeat(70_000)}`;
+        const visionContext: GenerationContext = {
+            ...context,
+            visionImages: [
+                { kind: 'page', dataUrl: largeFakeImage, detail: 'high' },
+                { kind: 'canvas', dataUrl: largeFakeImage, detail: 'low' },
+            ],
+            editor: { variables: [], pages: [], hasMarker: false, pageAspect: 1.5 },
+        };
+        const messages = generationMessages('Gợi ý bố cục trang', visionContext);
+        expect(messages[0]?.content).toContain('Ảnh đính kèm theo thứ tự');
+        expect(Array.isArray(messages[1]?.content)).toBe(true);
+        const parts = messages[1]?.content;
+        if (!Array.isArray(parts)) throw new Error('expected multimodal parts');
+        expect(parts[0]?.type).toBe('text');
+        expect(parts[1]).toEqual({
+            type: 'image_url',
+            image_url: { url: largeFakeImage, detail: 'high' },
+        });
+        expect(parts[2]).toEqual({
+            type: 'image_url',
+            image_url: { url: largeFakeImage, detail: 'low' },
+        });
+
+        const complete = vi
+            .fn()
+            .mockRejectedValueOnce(
+                new AppError(
+                    'AI_UNAVAILABLE',
+                    'Không nhận được kết quả AI hoàn chỉnh. Kiểm tra cấu hình mô hình hoặc thử lại sau.',
+                ),
+            )
+            .mockResolvedValueOnce(
+                completion(
+                    JSON.stringify({
+                        status: 'answer',
+                        message: 'Bạn có thể đặt chữ ở vùng thoáng bên trên.',
+                    }),
+                ),
+            );
+        const fallback = await proposeInteraction(complete, 'Gợi ý bố cục trang', visionContext);
+        expect(fallback.output.status).toBe('answer');
+        expect(complete).toHaveBeenCalledTimes(2);
+        expect(typeof complete.mock.calls[1]?.[0][1]?.content).toBe('string');
+        expect(complete.mock.calls[1]?.[0][0]?.content).not.toContain('Ảnh đính kèm');
+
+        // Also falls back cleanly when Vision times out (caller signal not aborted),
+        // and strips image parts if repairMessages retries invalid JSON output.
+        const timeoutComplete = vi
+            .fn()
+            .mockRejectedValueOnce(
+                new AppError(
+                    'AI_UNAVAILABLE',
+                    'AI đã hết thời gian chờ hoặc yêu cầu đã bị hủy. Hãy thử yêu cầu ngắn hơn.',
+                ),
+            )
+            .mockResolvedValueOnce(completion('not-json'))
+            .mockResolvedValueOnce(
+                completion(JSON.stringify({ status: 'answer', message: 'Phương án gọn nhẹ.' })),
+            );
+        const timedOut = await proposeInteraction(
+            timeoutComplete,
+            'Gợi ý bố cục trang',
+            visionContext,
+        );
+        expect(timedOut.output).toMatchObject({ status: 'answer', message: 'Phương án gọn nhẹ.' });
+        expect(timeoutComplete).toHaveBeenCalledTimes(3);
+        const repairCall = timeoutComplete.mock.calls[2]?.[0];
+        expect(typeof repairCall?.[1]?.content).toBe('string');
+
+        // Direct repair on multimodal messages drops heavy image_url parts while keeping text payload.
+        const multimodalMsgs = generationMessages('Gợi ý bố cục trang', visionContext);
+        const fakeFirst = await generateAttempt(
+            vi.fn().mockResolvedValue(completion('bad-json')),
+            multimodalMsgs,
+            visionContext,
+        );
+        const repaired = repairMessages(multimodalMsgs, fakeFirst);
+        expect(typeof repaired[1]?.content).toBe('string');
+        expect(JSON.stringify(repaired)).not.toContain('image_url');
+    });
+    it('strips internal IDs and UUIDs from user-facing clarification/answer replies unless author explicitly asked for IDs', () => {
+        const page2 = '33333333-3333-4333-8333-333333333333';
+        const page3 = '44444444-4444-4444-8444-444444444444';
+        const model2 = '55555555-5555-4555-8555-555555555555';
+        const ctx: GenerationContext = {
+            scene: context.scene,
+            assets: [
+                ...context.assets,
+                { id: model2, type: 'MODEL', name: 'Khủng long', animations: [] },
+            ],
+            editor: {
+                variables: [],
+                pages: [
+                    {
+                        id: '00000000-0000-4000-8000-000000000001',
+                        pageNumber: 1,
+                        title: null,
+                        current: true,
+                    },
+                    { id: page2, pageNumber: 2, title: null },
+                    { id: page3, pageNumber: 3, title: 'Rừng rậm' },
+                ],
+                hasMarker: false,
+            },
+        };
+        const rawClarification = JSON.stringify({
+            status: 'needs_clarification',
+            message: `Bạn muốn chuyển tới trang ${page2} hay ${page3}, hoặc thêm mô hình Rùa (${model}) / Khủng long (assetId: ${model2})?`,
+            choices: [
+                `Trang 2 (id: ${page2})`,
+                `${page3}`,
+                `Rùa (${model})`,
+                `Khủng long (id: ${model2})`,
+            ],
+        });
+        const cleaned = validateCandidate(rawClarification, ctx, 'Chuyển trang giúp tôi');
+        expect(cleaned.ok).toBe(true);
+        if (!cleaned.ok || cleaned.output.status !== 'needs_clarification') {
+            throw new Error('expected cleaned clarification');
+        }
+        expect(cleaned.output.message).not.toMatch(/[0-9a-f]{8}-[0-9a-f]{4}-/i);
+        expect(cleaned.output.message).toContain('Trang 2');
+        expect(cleaned.output.message).toContain('Trang 3 “Rừng rậm”');
+        expect(cleaned.output.choices).toEqual([
+            'Trang 2',
+            'Trang 3 “Rừng rậm”',
+            'Rùa',
+            'Khủng long',
+        ]);
+
+        // Keeps IDs intact only when the author explicitly asks for IDs.
+        const explicit = validateCandidate(
+            JSON.stringify({ status: 'answer', message: `Mã trang 2 là ${page2}` }),
+            ctx,
+            'Cho tôi biết ID của trang 2',
+        );
+        expect(explicit.ok).toBe(true);
+        if (explicit.ok && explicit.output.status === 'answer') {
+            expect(explicit.output.message).toContain(page2);
+        }
+    });
 });

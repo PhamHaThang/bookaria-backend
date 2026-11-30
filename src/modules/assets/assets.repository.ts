@@ -137,13 +137,82 @@ export const assetsRepository = {
     },
     async readyAssetMetadata(db: Queryable, userId: string, assetIds: string[]) {
         if (!assetIds.length) return [];
-        const { rows } = await db.query<Pick<AssetRow, 'id' | 'type' | 'name' | 'meta'>>(
-            `SELECT id, type, name, meta FROM assets
+        const { rows } = await db.query<
+            Pick<
+                AssetRow,
+                | 'id'
+                | 'type'
+                | 'name'
+                | 'meta'
+                | 'thumbnail_url'
+                | 'resource_type'
+                | 'original_public_id'
+                | 'optimized_public_id'
+                | 'format'
+            >
+        >(
+            `SELECT id, type, name, meta, thumbnail_url, resource_type, original_public_id, optimized_public_id, format FROM assets
              WHERE id = ANY($1::uuid[]) AND deleted_at IS NULL AND status = 'READY'
                AND (owner_id = $2 OR owner_id IS NULL)`,
             [assetIds, userId],
         );
         return rows;
+    },
+    async searchReadyAssetMetadata(
+        db: Queryable,
+        userId: string,
+        terms: string[],
+        limit = 12,
+        types: AssetType[] = [],
+    ) {
+        if ((!terms.length && !types.length) || limit <= 0) return [];
+        type AssetMetaRow = Pick<
+            AssetRow,
+            | 'id'
+            | 'type'
+            | 'name'
+            | 'meta'
+            | 'thumbnail_url'
+            | 'resource_type'
+            | 'original_public_id'
+            | 'optimized_public_id'
+            | 'format'
+        >;
+        const rows: AssetMetaRow[] = [];
+        const seen = new Set<string>();
+        if (terms.length) {
+            const patterns = terms.map((term) => `%${escapeLike(term)}%`);
+            const matched = await db.query<AssetMetaRow>(
+                `SELECT id, type, name, meta, thumbnail_url, resource_type, original_public_id, optimized_public_id, format FROM assets
+                 WHERE deleted_at IS NULL AND status = 'READY'
+                   AND (owner_id = $1 OR owner_id IS NULL)
+                   AND COALESCE(meta->>'purpose', '') NOT IN ('AVATAR', 'PAGE_IMAGE')
+                   AND name ILIKE ANY($2::text[])
+                 ORDER BY (owner_id = $1) DESC, created_at DESC
+                 LIMIT $3`,
+                [userId, patterns, limit],
+            );
+            for (const row of matched.rows) {
+                seen.add(row.id);
+                rows.push(row);
+            }
+        }
+        if (types.length && rows.length < limit) {
+            const byType = await db.query<AssetMetaRow>(
+                `SELECT id, type, name, meta, thumbnail_url, resource_type, original_public_id, optimized_public_id, format FROM assets
+                 WHERE deleted_at IS NULL AND status = 'READY'
+                   AND (owner_id = $1 OR owner_id IS NULL)
+                   AND COALESCE(meta->>'purpose', '') NOT IN ('AVATAR', 'PAGE_IMAGE')
+                   AND type = ANY($2::asset_type[])
+                 ORDER BY (owner_id = $1) DESC, created_at DESC
+                 LIMIT $3`,
+                [userId, types, limit - rows.length],
+            );
+            for (const row of byType.rows) {
+                if (!seen.has(row.id)) rows.push(row);
+            }
+        }
+        return rows.slice(0, limit);
     },
     async lockAssetForUpdate(
         db: Queryable,

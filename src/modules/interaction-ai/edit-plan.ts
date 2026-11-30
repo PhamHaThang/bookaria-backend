@@ -14,17 +14,163 @@ import {
     InteractionRuleSchema,
     SceneObjectSchema,
     SceneSchema,
+    type Transform,
     WorkflowVariablesSchema,
 } from '../../schema/scene.schema';
 import type { GenerationContext } from './generation';
 
 type FlowCandidate = InteractionAiEditOutput['rules'][number];
 
+function cloneTransform(transform: Transform): Transform {
+    return {
+        position: [...transform.position],
+        rotation: [...transform.rotation],
+        scale: [...transform.scale],
+    };
+}
+
+function mergeBranchStates(states: Transform[]): Transform | null {
+    if (!states.length) return null;
+    const base = cloneTransform(states[0] as Transform);
+    for (const field of ['position', 'rotation', 'scale'] as const) {
+        for (let axis = 0; axis < 3; axis++) {
+            const first = base[field][axis];
+            if (
+                first === undefined ||
+                !Number.isFinite(first) ||
+                !states.every((state) => {
+                    const value = state[field][axis];
+                    return (
+                        value !== undefined &&
+                        Number.isFinite(value) &&
+                        Math.abs(value - first) < 1e-9
+                    );
+                })
+            ) {
+                return null;
+            }
+        }
+    }
+    return base;
+}
+
+function resolveMovementInitial(
+    targetObject: ReturnType<typeof SceneObjectSchema.parse> | undefined,
+    targetObjectId: string,
+    actions: Action[],
+    edges: { from: number; to: number; port: 'next' | 'true' | 'false' }[],
+    startIndex: number,
+): Transform {
+    if (!targetObject) throw new Error('Không tìm thấy đối tượng của đoạn chuyển động lặp.');
+    const incoming = new Map<number, number[]>();
+    for (const edge of edges) {
+        incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge.from]);
+    }
+    const memo = new Map<number, Transform | null>();
+    const visiting = new Set<number>();
+    const stateBefore = (index: number): Transform | null => {
+        if (index === -1) return cloneTransform(targetObject.transform);
+        const parents = incoming.get(index) ?? [];
+        const states = parents.map((parent) => stateAfter(parent));
+        return states.some((item) => item === null)
+            ? null
+            : mergeBranchStates(states.filter((item): item is Transform => item !== null));
+    };
+    const stateAfter = (index: number): Transform | null => {
+        if (index === -1) return cloneTransform(targetObject.transform);
+        if (memo.has(index)) return memo.get(index) ?? null;
+        if (visiting.has(index)) return null;
+        visiting.add(index);
+        let state = stateBefore(index);
+        const action = actions[index];
+        if (state && action?.type === 'transformTo' && action.objectId === targetObjectId) {
+            state = {
+                position: [...(action.position ?? state.position)],
+                rotation: [...(action.rotation ?? state.rotation)],
+                scale: [...(action.scale ?? state.scale)],
+            };
+        } else if (state && action?.type === 'controlModel' && action.objectId === targetObjectId) {
+            state = action.operation === 'reset' ? cloneTransform(targetObject.transform) : null;
+        }
+        visiting.delete(index);
+        memo.set(index, state);
+        return state;
+    };
+    const resolved = stateBefore(startIndex);
+    if (!resolved)
+        throw new Error(
+            'Trạng thái trước đoạn Lặp vô hạn phụ thuộc nhánh hoặc điều khiển mô hình nên không xác định được vị trí ban đầu cố định.',
+        );
+    return resolved;
+}
+
+function compileMovementLoop(
+    requested: NonNullable<FlowCandidate['movementLoop']>,
+    triggerType: InteractionRule['trigger']['type'],
+    actions: Action[],
+    edges: { from: number; to: number; port: 'next' | 'true' | 'false' }[],
+    editorLayout: { id: string; x: number; y: number }[],
+    objects: ReturnType<typeof SceneObjectSchema.parse>[],
+): NonNullable<InteractionRule['movementLoop']> {
+    if (triggerType === 'onPageLeave') throw new Error('Lặp vô hạn không thể chạy khi rời trang.');
+    const first = actions[requested.startIndex];
+    const last = actions[requested.endIndex];
+    if (first?.type !== 'transformTo' || last?.type !== 'transformTo')
+        throw new Error('Điểm đầu và cuối của Lặp vô hạn phải là bước chuyển động.');
+    if (last.objectId !== first.objectId)
+        throw new Error('Đoạn Lặp vô hạn phải dùng cùng một đối tượng chuyển động.');
+    const outgoing = new Map<number, number[]>();
+    const incoming = new Map<number, number[]>();
+    for (const edge of edges) {
+        outgoing.set(edge.from, [...(outgoing.get(edge.from) ?? []), edge.to]);
+        incoming.set(edge.to, [...(incoming.get(edge.to) ?? []), edge.from]);
+    }
+    const seen = new Set<number>();
+    let current: number | undefined = requested.startIndex;
+    while (current !== undefined && !seen.has(current)) {
+        seen.add(current);
+        const action = actions[current];
+        if (
+            !action ||
+            (action.type !== 'wait' &&
+                (action.type !== 'transformTo' || action.objectId !== first.objectId))
+        )
+            throw new Error('Đoạn Lặp vô hạn chỉ gồm bước chuyển động cùng đối tượng và bước chờ.');
+        if (current !== requested.startIndex && (incoming.get(current)?.length ?? 0) !== 1)
+            throw new Error('Không nối nhánh khác vào giữa đoạn Lặp vô hạn.');
+        if (current === requested.endIndex) {
+            const startId = editorLayout[requested.startIndex + 1]?.id;
+            const endId = editorLayout[requested.endIndex + 1]?.id;
+            if (!startId || !endId)
+                throw new Error('Không xác định được bước đầu và cuối cho Lặp vô hạn.');
+            const target = objects.find((item) => item.id === first.objectId);
+            return {
+                startId,
+                endId,
+                pauseMs: requested.pauseMs ?? 0,
+                initial: resolveMovementInitial(
+                    target,
+                    first.objectId,
+                    actions,
+                    edges,
+                    requested.startIndex,
+                ),
+            };
+        }
+        const nextSteps: number[] = outgoing.get(current) ?? [];
+        current = nextSteps.length === 1 ? nextSteps[0] : undefined;
+    }
+    throw new Error('Điểm kết thúc Lặp vô hạn phải nối tiếp tuần tự sau điểm bắt đầu.');
+}
+
 function editFlowStructure(
     old: InteractionRule | undefined,
+    triggerType: InteractionRule['trigger']['type'],
     actions: Action[],
     edges: FlowCandidate['edges'],
     stepIds: FlowCandidate['stepIds'],
+    requestedLoop: FlowCandidate['movementLoop'],
+    objects: ReturnType<typeof SceneObjectSchema.parse>[],
 ) {
     const previous = (old?.actions ?? []).map((action, index) => ({
         action,
@@ -47,7 +193,7 @@ function editFlowStructure(
                 'stepIds phải khớp danh sách bước. Dùng ID cũ cho bước giữ lại và null cho bước mới.',
             );
     }
-    if (!old && !edges) return {};
+    if (!old && !edges && !requestedLoop) return {};
 
     const previousKeys = previous.map(({ action }) => JSON.stringify(action));
     const newKeys = actions.map((action) => JSON.stringify(action));
@@ -80,10 +226,14 @@ function editFlowStructure(
             }
         }
     }
-    const loop = old?.movementLoop;
-    if (loop && (!used.has(loop.startId) || !used.has(loop.endId)))
+    const existingLoop = old?.movementLoop;
+    if (
+        existingLoop &&
+        requestedLoop === undefined &&
+        (!used.has(existingLoop.startId) || !used.has(existingLoop.endId))
+    )
         throw new Error(
-            'Đoạn lặp hiện có cần giữ khối đầu và cuối. Dùng stepIds để giữ hai khối này. Muốn xóa hoặc thay cả đoạn, hãy tắt Lặp vô hạn trong Studio trước.',
+            'Đoạn lặp hiện có cần giữ khối đầu và cuối qua stepIds, hoặc đặt movementLoop=null để tắt Lặp vô hạn.',
         );
     const newRow = Math.min(100000, Math.max(80, ...previous.map(({ layout }) => layout.y)) + 230);
     const editorLayout = [
@@ -100,22 +250,60 @@ function editFlowStructure(
     const sameOrder = sameLength && matches.every((id, index) => id === previous[index]?.layout.id);
     const indexedEdges =
         edges ?? actions.map((_, index) => ({ from: index - 1, to: index, port: 'next' as const }));
+    const workflow =
+        !edges && sameOrder && old?.workflow
+            ? old.workflow
+            : {
+                  version: 1 as const,
+                  edges: indexedEdges.map(({ from, to, port }) => {
+                      const source = editorLayout[from + 1]?.id;
+                      const target = editorLayout[to + 1]?.id;
+                      if (!source || !target)
+                          throw new Error('Dây nối trỏ tới bước không có trong luồng.');
+                      return { source, target, port };
+                  }),
+              };
+    const stepIndexById = new Map(editorLayout.map((node, index) => [node.id, index - 1]));
+    const effectiveEdges = workflow.edges.map((edge) => ({
+        from: stepIndexById.get(edge.source) ?? -1,
+        to: stepIndexById.get(edge.target) ?? 0,
+        port: edge.port,
+    }));
+    let movementLoop: InteractionRule['movementLoop'] | undefined;
+    if (requestedLoop === null) {
+        movementLoop = undefined;
+    } else if (requestedLoop) {
+        movementLoop = compileMovementLoop(
+            requestedLoop,
+            triggerType,
+            actions,
+            effectiveEdges,
+            editorLayout,
+            objects,
+        );
+    } else if (existingLoop) {
+        const startIdx = stepIndexById.get(existingLoop.startId);
+        const startAction = startIdx !== undefined ? actions[startIdx] : undefined;
+        let initial = existingLoop.initial;
+        if (startIdx !== undefined && startIdx >= 0 && startAction?.type === 'transformTo') {
+            try {
+                initial = resolveMovementInitial(
+                    objects.find((item) => item.id === startAction.objectId),
+                    startAction.objectId,
+                    actions,
+                    effectiveEdges,
+                    startIdx,
+                );
+            } catch {
+                initial = existingLoop.initial;
+            }
+        }
+        movementLoop = { ...existingLoop, initial };
+    }
     return {
         editorLayout,
-        workflow:
-            !edges && sameOrder && old?.workflow
-                ? old.workflow
-                : {
-                      version: 1 as const,
-                      edges: indexedEdges.map(({ from, to, port }) => {
-                          const source = editorLayout[from + 1]?.id;
-                          const target = editorLayout[to + 1]?.id;
-                          if (!source || !target)
-                              throw new Error('Dây nối trỏ tới bước không có trong luồng.');
-                          return { source, target, port };
-                      }),
-                  },
-        ...(loop ? { movementLoop: loop } : {}),
+        workflow,
+        ...(movementLoop ? { movementLoop } : {}),
     };
 }
 
@@ -131,9 +319,11 @@ export function compileEditPlan(
     const removeRuleIds = edit.removeRuleIds ?? [];
     const objectAdds = edit.objectAdds ?? [];
     const objectChanges = objectEdits.length + objectAdds.length + removeObjectIds.length;
+    const pageLevelChanges = Boolean(edit.pageSettings) || edit.pageTitle !== undefined;
     if (
         editor.selectedRuleId &&
         (objectChanges ||
+            pageLevelChanges ||
             edit.rules.length + removeRuleIds.length !== 1 ||
             (edit.rules[0]?.replaceId ?? removeRuleIds[0]) !== editor.selectedRuleId ||
             (removeRuleIds.length && edit.variables.length))
@@ -149,6 +339,7 @@ export function compileEditPlan(
         (edit.rules.length ||
             edit.variables.length ||
             removeRuleIds.length ||
+            pageLevelChanges ||
             objectChanges !== 1 ||
             editedObject !== editor.selectedObjectId)
     )
@@ -164,6 +355,26 @@ export function compileEditPlan(
         if (!asset) throw new Error('Chọn đúng loại tài nguyên đã sẵn sàng trong thư viện.');
         return asset;
     };
+    if (edit.pageSettings) {
+        if (edit.pageSettings.backgroundAudioAssetId)
+            findAsset(edit.pageSettings.backgroundAudioAssetId, 'AUDIO');
+        if (edit.pageSettings.narrationAssetId)
+            findAsset(edit.pageSettings.narrationAssetId, 'AUDIO');
+        if (
+            editor.pageSettings &&
+            !Object.entries(edit.pageSettings).some(
+                ([key, value]) =>
+                    editor.pageSettings?.[key as keyof typeof editor.pageSettings] !== value,
+            )
+        )
+            throw new Error('Thiết lập trang mới cần khác giá trị hiện tại.');
+    }
+    if (
+        edit.pageTitle !== undefined &&
+        editor.pageTitle !== undefined &&
+        (edit.pageTitle || null) === (editor.pageTitle || null)
+    )
+        throw new Error('Tiêu đề trang mới cần khác tiêu đề hiện tại.');
     const authorUrls = (authorText.match(/https?:\/\/[^\s"<>]+/giu) ?? []).flatMap((url) => [
         url,
         url.replace(/[),.!?;]+$/u, ''),
@@ -310,7 +521,17 @@ export function compileEditPlan(
             throw new Error('Tên hoạt cảnh không có trong mô hình được chọn.');
     };
     const rules = edit.rules.map(
-        ({ replaceId, name, trigger, actions, edges, enabled, onRetrigger, stepIds }) => {
+        ({
+            replaceId,
+            name,
+            trigger,
+            actions,
+            edges,
+            enabled,
+            onRetrigger,
+            stepIds,
+            movementLoop,
+        }) => {
             const old = replaceId ? previous.get(replaceId) : undefined;
             if ('objectId' in trigger)
                 trigger = { ...trigger, objectId: resolveObject(trigger.objectId) };
@@ -405,7 +626,15 @@ export function compileEditPlan(
                 actions: validActions,
                 enabled: enabled ?? old?.enabled ?? true,
                 onRetrigger: onRetrigger ?? old?.onRetrigger ?? 'ignore',
-                ...editFlowStructure(old, validActions, edges, stepIds),
+                ...editFlowStructure(
+                    old,
+                    trigger.type,
+                    validActions,
+                    edges,
+                    stepIds,
+                    movementLoop,
+                    objects,
+                ),
             });
             return { replaceId, rule };
         },
@@ -465,5 +694,7 @@ export function compileEditPlan(
         ...(additions.length ? { objectAdds: additions } : {}),
         ...(removeObjectIds.length ? { removeObjectIds } : {}),
         ...(removeRuleIds.length ? { removeRuleIds } : {}),
+        ...(edit.pageSettings ? { pageSettings: edit.pageSettings } : {}),
+        ...(edit.pageTitle !== undefined ? { pageTitle: edit.pageTitle } : {}),
     };
 }

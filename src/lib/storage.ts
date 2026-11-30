@@ -109,6 +109,12 @@ export interface MediaStorage {
     destroy(type: StorageResourceType, id: string): Promise<void>;
     deliveryUrl(req: Delivery): string;
     prepareImage(publicId: string, transform: string, signal?: AbortSignal): Promise<string>;
+    readBytes?(
+        type: StorageResourceType,
+        publicId: string,
+        maximum: number,
+        signal?: AbortSignal,
+    ): Promise<Buffer>;
 }
 export interface R2Account {
     endpoint: string;
@@ -421,6 +427,14 @@ export function createR2Storage(account: R2Account, network: typeof fetch = fetc
         deliveryUrl({ resourceType, publicId, transform }: Delivery) {
             const key = keyFor(resourceType, publicId);
             return publicUrl(transform ? derivativeKey(key, transform) : key);
+        },
+        readBytes(
+            type: StorageResourceType,
+            publicId: string,
+            maximum: number,
+            signal?: AbortSignal,
+        ) {
+            return get(keyFor(type, publicId), maximum, signal);
         },
     };
 }
