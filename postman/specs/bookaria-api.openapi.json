@@ -10455,6 +10455,34 @@
                                                             "$ref": "#/components/schemas/SceneObjectInput"
                                                         }
                                                     },
+                                                    "pageSettings": {
+                                                        "type": "object",
+                                                        "properties": {
+                                                            "backgroundAudioAssetId": {
+                                                                "nullable": true,
+                                                                "type": "string",
+                                                                "format": "uuid"
+                                                            },
+                                                            "backgroundLoop": {
+                                                                "type": "boolean"
+                                                            },
+                                                            "narrationAssetId": {
+                                                                "nullable": true,
+                                                                "type": "string",
+                                                                "format": "uuid"
+                                                            },
+                                                            "lighting": {
+                                                                "type": "string",
+                                                                "enum": ["neutral", "warm", "cool"]
+                                                            }
+                                                        },
+                                                        "additionalProperties": false
+                                                    },
+                                                    "pageTitle": {
+                                                        "nullable": true,
+                                                        "type": "string",
+                                                        "maxLength": 200
+                                                    },
                                                     "removeObjectIds": {
                                                         "maxItems": 12,
                                                         "type": "array",
@@ -10490,6 +10518,57 @@
                                                     "type": "string",
                                                     "format": "uuid"
                                                 }
+                                            },
+                                            "pageSettings": {
+                                                "allOf": [
+                                                    {
+                                                        "$ref": "#/components/schemas/PageSettingsInput"
+                                                    }
+                                                ]
+                                            },
+                                            "pageTitle": {
+                                                "nullable": true,
+                                                "type": "string",
+                                                "maxLength": 200
+                                            },
+                                            "objectBounds": {
+                                                "type": "object",
+                                                "additionalProperties": {
+                                                    "type": "array",
+                                                    "items": {
+                                                        "anyOf": [
+                                                            {
+                                                                "type": "number",
+                                                                "minimum": 0,
+                                                                "exclusiveMinimum": true,
+                                                                "maximum": 20
+                                                            },
+                                                            {
+                                                                "type": "number",
+                                                                "minimum": 0,
+                                                                "exclusiveMinimum": true,
+                                                                "maximum": 20
+                                                            },
+                                                            {
+                                                                "type": "number",
+                                                                "minimum": 0,
+                                                                "exclusiveMinimum": true,
+                                                                "maximum": 20
+                                                            }
+                                                        ]
+                                                    },
+                                                    "minItems": 3,
+                                                    "maxItems": 3
+                                                }
+                                            },
+                                            "canvasSnapshot": {
+                                                "type": "string",
+                                                "maxLength": 200000,
+                                                "pattern": "^data:image\\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+                                            },
+                                            "vision": {
+                                                "type": "string",
+                                                "enum": ["auto", "off"]
                                             }
                                         },
                                         "required": ["variables"],
@@ -10551,7 +10630,9 @@
                                                                         "bookaria-editor-v8",
                                                                         "bookaria-editor-v9",
                                                                         "bookaria-editor-v10",
-                                                                        "bookaria-editor-v11"
+                                                                        "bookaria-editor-v11",
+                                                                        "bookaria-editor-v12",
+                                                                        "bookaria-editor-v13"
                                                                     ]
                                                                 },
                                                                 "attempts": {
@@ -10632,7 +10713,9 @@
                                                                         "bookaria-editor-v8",
                                                                         "bookaria-editor-v9",
                                                                         "bookaria-editor-v10",
-                                                                        "bookaria-editor-v11"
+                                                                        "bookaria-editor-v11",
+                                                                        "bookaria-editor-v12",
+                                                                        "bookaria-editor-v13"
                                                                     ]
                                                                 },
                                                                 "attempts": {
@@ -11541,6 +11624,38 @@
                                                                         "$ref": "#/components/schemas/SceneObject"
                                                                     }
                                                                 },
+                                                                "pageSettings": {
+                                                                    "type": "object",
+                                                                    "properties": {
+                                                                        "backgroundAudioAssetId": {
+                                                                            "nullable": true,
+                                                                            "type": "string",
+                                                                            "format": "uuid"
+                                                                        },
+                                                                        "backgroundLoop": {
+                                                                            "type": "boolean"
+                                                                        },
+                                                                        "narrationAssetId": {
+                                                                            "nullable": true,
+                                                                            "type": "string",
+                                                                            "format": "uuid"
+                                                                        },
+                                                                        "lighting": {
+                                                                            "type": "string",
+                                                                            "enum": [
+                                                                                "neutral",
+                                                                                "warm",
+                                                                                "cool"
+                                                                            ]
+                                                                        }
+                                                                    },
+                                                                    "additionalProperties": false
+                                                                },
+                                                                "pageTitle": {
+                                                                    "nullable": true,
+                                                                    "type": "string",
+                                                                    "maxLength": 200
+                                                                },
                                                                 "removeObjectIds": {
                                                                     "maxItems": 12,
                                                                     "type": "array",
@@ -11588,7 +11703,9 @@
                                                                         "bookaria-editor-v8",
                                                                         "bookaria-editor-v9",
                                                                         "bookaria-editor-v10",
-                                                                        "bookaria-editor-v11"
+                                                                        "bookaria-editor-v11",
+                                                                        "bookaria-editor-v12",
+                                                                        "bookaria-editor-v13"
                                                                     ]
                                                                 },
                                                                 "attempts": {
@@ -11655,6 +11772,52 @@
                                                                 "maxLength": 160
                                                             }
                                                         },
+                                                        "choiceAssets": {
+                                                            "maxItems": 12,
+                                                            "type": "array",
+                                                            "items": {
+                                                                "type": "object",
+                                                                "properties": {
+                                                                    "id": {
+                                                                        "type": "string",
+                                                                        "format": "uuid"
+                                                                    },
+                                                                    "type": {
+                                                                        "type": "string",
+                                                                        "enum": [
+                                                                            "MODEL",
+                                                                            "IMAGE",
+                                                                            "AUDIO",
+                                                                            "VIDEO"
+                                                                        ]
+                                                                    },
+                                                                    "name": {
+                                                                        "type": "string",
+                                                                        "maxLength": 150
+                                                                    },
+                                                                    "thumbnailUrl": {
+                                                                        "nullable": true,
+                                                                        "type": "string",
+                                                                        "format": "uri"
+                                                                    },
+                                                                    "url": {
+                                                                        "type": "string",
+                                                                        "format": "uri"
+                                                                    },
+                                                                    "choice": {
+                                                                        "type": "string",
+                                                                        "maxLength": 160
+                                                                    }
+                                                                },
+                                                                "required": [
+                                                                    "id",
+                                                                    "type",
+                                                                    "name",
+                                                                    "thumbnailUrl"
+                                                                ],
+                                                                "additionalProperties": false
+                                                            }
+                                                        },
                                                         "revision": {
                                                             "type": "integer",
                                                             "minimum": 0,
@@ -11682,7 +11845,9 @@
                                                                         "bookaria-editor-v8",
                                                                         "bookaria-editor-v9",
                                                                         "bookaria-editor-v10",
-                                                                        "bookaria-editor-v11"
+                                                                        "bookaria-editor-v11",
+                                                                        "bookaria-editor-v12",
+                                                                        "bookaria-editor-v13"
                                                                     ]
                                                                 },
                                                                 "attempts": {
@@ -13030,6 +13195,11 @@
                                             "minLength": 1,
                                             "maxLength": 30
                                         }
+                                    },
+                                    "thumbnail": {
+                                        "type": "string",
+                                        "maxLength": 500000,
+                                        "pattern": "^data:image\\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
                                     }
                                 }
                             }
@@ -13789,6 +13959,11 @@
                                         "nullable": true,
                                         "type": "string",
                                         "maxLength": 150
+                                    },
+                                    "thumbnail": {
+                                        "type": "string",
+                                        "maxLength": 500000,
+                                        "pattern": "^data:image\\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
                                     }
                                 }
                             }
@@ -21372,6 +21547,11 @@
                                             "minLength": 1,
                                             "maxLength": 30
                                         }
+                                    },
+                                    "thumbnail": {
+                                        "type": "string",
+                                        "maxLength": 500000,
+                                        "pattern": "^data:image\\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
                                     }
                                 }
                             }
