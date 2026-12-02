@@ -152,11 +152,12 @@ export const adminRepository = {
             authorName: string;
             sourceUrl: string | null;
             tags: string[];
+            thumbnailUrl: string | null;
         },
     ): Promise<LibraryAssetRow> {
         const { rows } = await db.query<LibraryAssetRow>(
             `UPDATE assets SET name = $2, category_id = $3, license = $4,
-                    author_name = $5, source_url = $6, tags = $7
+                    author_name = $5, source_url = $6, tags = $7, thumbnail_url = $8
              WHERE id = $1
              RETURNING ${LIBRARY_ASSET_COLUMNS}`,
             [
@@ -167,6 +168,7 @@ export const adminRepository = {
                 asset.authorName,
                 asset.sourceUrl,
                 asset.tags,
+                asset.thumbnailUrl,
             ],
         );
         return rows[0] as LibraryAssetRow;

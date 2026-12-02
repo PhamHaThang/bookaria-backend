@@ -28,7 +28,7 @@ import {
     UserRoleSchema,
     UserStatusSchema,
 } from '../enums.schema';
-import { UploadSignatureSchema } from './assets.schema';
+import { ModelThumbnailDataUrlSchema, UploadSignatureSchema } from './assets.schema';
 import { EmailSchema, NewPasswordSchema } from './auth.schema';
 
 // --- Dashboard -----------------------------------------------------------------------------------
@@ -204,6 +204,7 @@ export const UpdateLibraryAssetBodySchema = z
         authorName: shortText(150).optional(),
         sourceUrl: HttpUrlSchema.nullable().optional(),
         tags: z.array(shortText(30)).max(20).optional(),
+        thumbnail: ModelThumbnailDataUrlSchema.optional(),
     })
     .refine((b) => Object.values(b).some((v) => v !== undefined), {
         error: 'Cần gửi ít nhất một trường để sửa',

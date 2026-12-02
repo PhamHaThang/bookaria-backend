@@ -5,6 +5,8 @@ import ffmpeg from 'ffmpeg-static';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { env } from '../../../config';
+import { renderImage } from '../../../lib/image-processing';
+import { createR2Storage } from '../../../lib/storage';
 import type { AssetRow } from '../../../modules/assets/assets.types';
 import { silentWav } from '../../../test/media';
 import { account, fakeR2 } from '../../../test/r2';
@@ -108,5 +110,54 @@ describe('R2 processing storage', () => {
         await expect(
             storage.uploadModel('bookaria/model', new Uint8Array([4]), signal()),
         ).rejects.toThrow('ghi đè');
+    });
+
+    it('stores a normalized 500x500 model thumbnail and skips worker rendering when present', async () => {
+        const fake = fakeR2();
+        const media = createR2Storage(account, fake.network);
+        const png = await sharp({
+            create: {
+                width: 640,
+                height: 320,
+                channels: 3,
+                background: { r: 37, g: 37, b: 37 },
+            },
+        })
+            .png()
+            .toBuffer();
+
+        const url = await media.saveThumbnail?.('asset-123', png, signal());
+        expect(url).toBe('https://assets.bookaria.test/bookaria/thumbnails/asset-123.jpg');
+        const stored = fake.files.get('bookaria/thumbnails/asset-123.jpg');
+        assert(stored);
+        expect(await sharp(stored.bytes).metadata()).toMatchObject({
+            format: 'jpeg',
+            width: 500,
+            height: 500,
+        });
+        const v2Url = await media.saveThumbnail?.('asset-123', png, signal(), 'v2');
+        expect(v2Url).toBe('https://assets.bookaria.test/bookaria/thumbnails/asset-123/v2.jpg');
+        const v2Stored = fake.files.get('bookaria/thumbnails/asset-123/v2.jpg');
+        assert(v2Stored);
+        expect(await sharp(v2Stored.bytes).metadata()).toMatchObject({
+            format: 'jpeg',
+            width: 500,
+            height: 500,
+        });
+        await expect(renderImage(Buffer.from('not an image'), 'model-thumbnail')).rejects.toThrow(
+            'Không đọc được',
+        );
+
+        const processing = createProcessingStorage(account, fake.network);
+        const reusedUrl = await processing.thumbnail(
+            {
+                ...asset,
+                id: 'asset-123',
+                type: 'MODEL',
+                original_public_id: 'missing-model',
+            },
+            signal(),
+        );
+        expect(reusedUrl).toBe(url);
     });
 });

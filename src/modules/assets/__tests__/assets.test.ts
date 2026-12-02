@@ -23,6 +23,20 @@ const fakeStorage: MediaStorage = {
     async prepareImage(publicId, transform) {
         return this.deliveryUrl({ resourceType: 'image', publicId, transform });
     },
+    async saveThumbnail(assetId, _bytes, _signal, version) {
+        const key = version
+            ? `bookaria/thumbnails/${assetId}/${version}.jpg`
+            : `bookaria/thumbnails/${assetId}.jpg`;
+        files.set(key, {
+            publicId: key,
+            bytes: 1200,
+            format: 'jpg',
+            width: 500,
+            height: 500,
+            durationSec: null,
+        });
+        return this.deliveryUrl({ resourceType: 'raw', publicId: key });
+    },
     signUpload: ({ publicId, resourceType }) => ({
         uploadUrl: `https://fake.test/${resourceType}/upload`,
         method: 'PUT',
@@ -411,6 +425,53 @@ suite('assets (tích hợp)', () => {
             expect(res.status).toBe(422);
             expect(res.body.error.code).toBe('FILE_TYPE_NOT_ALLOWED');
         });
+
+        it('model có thumbnail tuỳ chỉnh: lưu thumbnailUrl ngay khi hoàn tất và giữ nguyên model khi thumbnail lỗi', async () => {
+            const { token } = await signUp();
+            const { res, assetId } = await upload(token, {
+                sign: {
+                    fileName: 'robot.glb',
+                    mimeType: 'model/gltf-binary',
+                    sizeBytes: 4096,
+                },
+                stored: {
+                    format: 'glb',
+                    bytes: 4096,
+                    width: null,
+                    height: null,
+                    durationSec: null,
+                },
+                complete: {
+                    name: 'Robot 3D',
+                    thumbnail: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/',
+                },
+            });
+            expect(res.status).toBe(202);
+            const detail = await request(app).get(`/api/v1/assets/${assetId}`).set(auth(token));
+            expect(detail.status).toBe(200);
+            expect(detail.body.data.thumbnailUrl).toContain(`bookaria/thumbnails/${assetId}.jpg`);
+
+            const bad = await upload(token, {
+                sign: {
+                    fileName: 'drone.glb',
+                    mimeType: 'model/gltf-binary',
+                    sizeBytes: 2048,
+                },
+                stored: {
+                    format: 'glb',
+                    bytes: 2048,
+                    width: null,
+                    height: null,
+                    durationSec: null,
+                },
+                complete: {
+                    name: 'Drone',
+                    thumbnail: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+                },
+            });
+            expect(bad.res.status).toBe(400);
+            expect(destroyed).not.toContain(bad.publicId);
+        });
     });
 
     describe('GET /assets, GET /assets/:assetId', () => {
@@ -554,6 +615,51 @@ suite('assets (tích hợp)', () => {
                 .set(auth(token))
                 .send({});
             expect(empty.status).toBe(400);
+
+            const badImagePatch = await request(app)
+                .patch(`/api/v1/assets/${assetId}`)
+                .set(auth(token))
+                .send({ thumbnail: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/' });
+            expect(badImagePatch.status).toBe(400);
+        });
+
+        it('cập nhật ảnh bìa cho mô hình READY, đổi URL phiên bản mới và dọn ảnh cũ không còn dùng', async () => {
+            const { token } = await signUp();
+            const { assetId: modelId } = await upload(token, {
+                sign: {
+                    fileName: 'fox.glb',
+                    mimeType: 'model/gltf-binary',
+                    sizeBytes: 4096,
+                },
+                stored: {
+                    format: 'glb',
+                    bytes: 4096,
+                    width: null,
+                    height: null,
+                    durationSec: null,
+                },
+                complete: {
+                    name: 'Cáo 3D',
+                    thumbnail: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/',
+                },
+            });
+
+            const notReady = await request(app)
+                .patch(`/api/v1/assets/${modelId}`)
+                .set(auth(token))
+                .send({ thumbnail: 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/' });
+            expect(notReady.status).toBe(400);
+
+            await pool.query(`UPDATE assets SET status = 'READY' WHERE id = $1`, [modelId]);
+            const updated = await request(app)
+                .patch(`/api/v1/assets/${modelId}`)
+                .set(auth(token))
+                .send({ thumbnail: 'data:image/png;base64,iVBORw0KGgo=' });
+            expect(updated.status).toBe(200);
+            expect(updated.body.data.thumbnailUrl).toMatch(
+                new RegExp(`bookaria/thumbnails/${modelId}/[a-f0-9-]+\\.jpg$`),
+            );
+            expect(destroyed).toContain(`bookaria/thumbnails/${modelId}.jpg`);
         });
     });
 

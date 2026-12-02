@@ -3,6 +3,8 @@ import { describe, expect, it } from 'vitest';
 import { createApp } from '../../../app';
 import { env } from '../../../config';
 import { pool } from '../../../db';
+import { createR2Storage, getMediaStorage, setMediaStorage } from '../../../lib';
+import { account, fakeR2 } from '../../../test/r2';
 import { adminService } from '../admin.service';
 
 const suite = process.env.SKIP_DB_TESTS ? describe.skip : describe;
@@ -882,6 +884,65 @@ suite('thư viện tài nguyên chung của admin', () => {
         );
         expect(state.rows[0]).toMatchObject({ owner_id: null, audits: 3 });
         expect(state.rows[0]?.deleted_at).toBeInstanceOf(Date);
+    });
+
+    it('admin cập nhật ảnh bìa mới cho mô hình thư viện chung và ghi nhật ký', async () => {
+        const admin = await createAdmin();
+        const author = await register('ModelAuthor');
+        const assetId = await createReadyAsset(author.userId, 'Mô hình kiểm thử');
+        const fake = fakeR2();
+        const storage = createR2Storage(account, fake.network);
+        const previousStorage = getMediaStorage();
+        setMediaStorage(storage);
+        try {
+            const oldKey = `bookaria/thumbnails/${assetId}.jpg`;
+            const oldUrl = storage.deliveryUrl({ resourceType: 'raw', publicId: oldKey });
+            fake.files.set(oldKey, {
+                bytes: new Uint8Array([1, 2, 3]),
+                type: 'image/jpeg',
+                format: 'jpg',
+            });
+            await pool.query(
+                `UPDATE assets SET type = 'MODEL', format = 'glb', thumbnail_url = $2 WHERE id = $1`,
+                [assetId, oldUrl],
+            );
+            const promoted = await request(app)
+                .post('/api/v1/admin/library/assets')
+                .set(bearer(admin.token))
+                .send({
+                    assetId,
+                    name: 'Mô hình 3D thư viện',
+                    license: 'CC0',
+                    authorName: 'Studio',
+                });
+            expect(promoted.status).toBe(201);
+
+            const sharp = (await import('sharp')).default;
+            const png = await sharp({
+                create: {
+                    width: 64,
+                    height: 64,
+                    channels: 3,
+                    background: { r: 240, g: 120, b: 40 },
+                },
+            })
+                .png()
+                .toBuffer();
+
+            const updated = await request(app)
+                .patch(`/api/v1/admin/library/assets/${assetId}`)
+                .set(bearer(admin.token))
+                .send({ thumbnail: `data:image/png;base64,${png.toString('base64')}` });
+            expect(updated.status).toBe(200);
+            expect(updated.body.data.thumbnailUrl).toMatch(
+                new RegExp(
+                    `^https://assets\\.bookaria\\.test/bookaria/thumbnails/${assetId}/[a-f0-9-]+\\.jpg$`,
+                ),
+            );
+            expect(fake.files.has(oldKey)).toBe(false);
+        } finally {
+            setMediaStorage(previousStorage);
+        }
     });
 
     it('không xoá asset đang được book hoặc page sử dụng', async () => {

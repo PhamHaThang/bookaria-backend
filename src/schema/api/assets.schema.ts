@@ -131,10 +131,17 @@ export const UploadSignatureSchema = z.object({
 });
 export type UploadSignature = z.infer<typeof UploadSignatureSchema>;
 
+export const MODEL_THUMBNAIL_DATA_URL_MAX_LENGTH = 500_000;
+export const ModelThumbnailDataUrlSchema = z
+    .string()
+    .max(MODEL_THUMBNAIL_DATA_URL_MAX_LENGTH)
+    .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/);
+
 /** `POST /assets/:assetId/complete`. The server verifies the file with R2, not these values. */
 export const CompleteAssetBodySchema = z.object({
     name: shortText(150).optional(),
     tags: z.array(shortText(30)).max(20).default([]),
+    thumbnail: ModelThumbnailDataUrlSchema.optional(),
 });
 export type CompleteAssetBody = z.infer<typeof CompleteAssetBodySchema>;
 
@@ -172,6 +179,7 @@ export const UpdateAssetBodySchema = z
         sourceUrl: HttpUrlSchema.nullable().optional(),
         license: z.string().trim().max(50).nullable().optional(),
         authorName: z.string().trim().max(150).nullable().optional(),
+        thumbnail: ModelThumbnailDataUrlSchema.optional(),
     })
     .refine((b) => Object.values(b).some((v) => v !== undefined), {
         error: 'Cần gửi ít nhất một trường để sửa',

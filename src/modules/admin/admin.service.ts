@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { env } from '../../config';
 import { pool, withTransaction } from '../../db';
-import { hashPassword } from '../../lib';
+import { getMediaStorage, hashPassword } from '../../lib';
 import type { Auth } from '../../middlewares';
 import {
     type AdminBookDetail,
@@ -58,6 +58,11 @@ import {
 import { AppError, buildPaginationMeta, lockedByAdminError, toOffset } from '../../utils';
 import { parseAssetMeta } from '../assets/assets.meta';
 import { assetsRepository } from '../assets/assets.repository';
+import {
+    cleanupPreviousModelThumbnail,
+    destroyModelThumbnailKey,
+    replaceModelThumbnail,
+} from '../assets/assets.thumbnail';
 import { publishRepository } from '../publish/publish.repository';
 import { loadPublishedManifest } from '../publish/published-manifest';
 import { adminRepository } from './admin.repository';
@@ -362,7 +367,11 @@ export const adminService = {
         assetId: string,
         body: UpdateLibraryAssetBody,
     ): Promise<Asset> {
-        const asset = await withTransaction(async (db) => {
+        const storage = body.thumbnail !== undefined ? getMediaStorage() : undefined;
+        if (body.thumbnail !== undefined && !storage) {
+            throw new AppError('INTERNAL_ERROR');
+        }
+        const { asset, previousUrl, newKey } = await withTransaction(async (db) => {
             const current = await adminRepository.lockLibraryAsset(db, assetId);
             if (!current) throw new AppError('NOT_FOUND', 'Không tìm thấy tài nguyên thư viện.');
             if (!current.license || !current.author_name) throw new AppError('INTERNAL_ERROR');
@@ -374,6 +383,11 @@ export const adminService = {
                 throw new AppError('NOT_FOUND', 'Không tìm thấy danh mục.');
             }
 
+            const replaced =
+                body.thumbnail !== undefined && storage
+                    ? await replaceModelThumbnail(storage, current, body.thumbnail)
+                    : null;
+
             const next = {
                 name: body.name ?? current.name,
                 categoryId: body.categoryId === undefined ? current.category_id : body.categoryId,
@@ -381,23 +395,38 @@ export const adminService = {
                 authorName: body.authorName ?? current.author_name,
                 sourceUrl: body.sourceUrl === undefined ? current.source_url : body.sourceUrl,
                 tags: body.tags === undefined ? current.tags : cleanTags(body.tags),
+                thumbnailUrl: replaced ? replaced.url : current.thumbnail_url,
             };
-            if (sameLibraryAsset(current, next)) return current;
+            if (sameLibraryAsset(current, next)) {
+                return { asset: current, previousUrl: null, newKey: null };
+            }
 
-            const updated = await adminRepository.updateLibraryAsset(db, assetId, next);
-            await adminRepository.insertAuditLog(
-                db,
-                actor.userId,
-                'UPDATE_LIBRARY_ASSET',
-                assetId,
-                {
-                    before: editableLibraryAsset(current),
-                    after: editableLibraryAsset(updated),
-                },
-                'ASSET',
-            );
-            return updated;
+            try {
+                const updated = await adminRepository.updateLibraryAsset(db, assetId, next);
+                await adminRepository.insertAuditLog(
+                    db,
+                    actor.userId,
+                    'UPDATE_LIBRARY_ASSET',
+                    assetId,
+                    {
+                        before: editableLibraryAsset(current),
+                        after: editableLibraryAsset(updated),
+                    },
+                    'ASSET',
+                );
+                return {
+                    asset: updated,
+                    previousUrl: replaced?.previousUrl ?? null,
+                    newKey: replaced?.key ?? null,
+                };
+            } catch (txErr) {
+                if (replaced && storage) await destroyModelThumbnailKey(storage, replaced.key);
+                throw txErr;
+            }
         });
+        if (newKey && storage) {
+            await cleanupPreviousModelThumbnail(pool, storage, assetId, previousUrl, newKey);
+        }
         return toLibraryAsset(asset);
     },
 
@@ -895,6 +924,7 @@ const editableLibraryAsset = (asset: LibraryAssetRow) => ({
     authorName: asset.author_name,
     sourceUrl: asset.source_url,
     tags: asset.tags,
+    thumbnailUrl: asset.thumbnail_url,
 });
 
 const sameLibraryAsset = (
@@ -906,6 +936,7 @@ const sameLibraryAsset = (
         authorName: string;
         sourceUrl: string | null;
         tags: string[];
+        thumbnailUrl: string | null;
     },
 ) =>
     current.name === next.name &&
@@ -913,6 +944,7 @@ const sameLibraryAsset = (
     current.license === next.license &&
     current.author_name === next.authorName &&
     current.source_url === next.sourceUrl &&
+    current.thumbnail_url === next.thumbnailUrl &&
     JSON.stringify(current.tags) === JSON.stringify(next.tags);
 
 const toLibraryAsset = (asset: LibraryAssetRow): Asset =>

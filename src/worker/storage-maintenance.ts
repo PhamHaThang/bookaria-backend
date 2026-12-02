@@ -22,6 +22,27 @@ function managedKeys(asset: AssetRow) {
     );
 }
 
+async function listPrefixKeys(storage: Storage, prefix: string, signal: AbortSignal) {
+    let continuation: string | undefined;
+    const seen = new Set<string>();
+    const found: string[] = [];
+    do {
+        signal.throwIfAborted();
+        const page = await storage.listKeys(prefix, continuation, signal);
+        for (const item of page.keys) {
+            if (!item.startsWith(prefix)) throw new Error('Từ chối xóa tệp ngoài prefix ảnh.');
+            found.push(item);
+        }
+        continuation = page.next;
+        if (continuation) {
+            if (seen.has(continuation) || seen.size >= 100)
+                throw new Error('Phân trang R2 không hợp lệ.');
+            seen.add(continuation);
+        }
+    } while (continuation);
+    return found;
+}
+
 export async function purgeDeletedAsset(id: string, storage: Storage, signal: AbortSignal) {
     return withTransaction(async (db) => {
         const result = await db.query<AssetRow>(
@@ -65,30 +86,15 @@ export async function purgeDeletedAsset(id: string, storage: Storage, signal: Ab
             [id, keys, tokens],
         );
         if (protection.rows[0]?.used !== false) return false;
+        const toDelete: string[] = [];
         for (const key of keys) {
-            let continuation: string | undefined;
-            const seen = new Set<string>();
-            const variants: string[] = [];
-            do {
-                signal.throwIfAborted();
-                const prefix = derivativePrefix(key);
-                const page = await storage.listKeys(prefix, continuation, signal);
-                for (const variant of page.keys) {
-                    if (!variant.startsWith(prefix))
-                        throw new Error('Từ chối xóa tệp ngoài prefix ảnh.');
-                    variants.push(variant);
-                }
-                continuation = page.next;
-                if (continuation) {
-                    if (seen.has(continuation) || seen.size >= 100)
-                        throw new Error('Phân trang R2 không hợp lệ.');
-                    seen.add(continuation);
-                }
-            } while (continuation);
-            for (const variant of variants) await storage.destroy('raw', variant, signal);
-            await storage.destroy('raw', key, signal);
+            toDelete.push(...(await listPrefixKeys(storage, derivativePrefix(key), signal)), key);
         }
-        await storage.destroy('raw', `bookaria/thumbnails/${id}.jpg`, signal);
+        toDelete.push(
+            ...(await listPrefixKeys(storage, `bookaria/thumbnails/${id}/`, signal)),
+            `bookaria/thumbnails/${id}.jpg`,
+        );
+        for (const key of toDelete) await storage.destroy('raw', key, signal);
         signal.throwIfAborted();
         await db.query('UPDATE assets SET storage_purged_at=clock_timestamp() WHERE id=$1', [id]);
         return true;

@@ -46,9 +46,13 @@ export function createApp(options: AppOptions = {}) {
         if (req.method === 'PUT' && /^\/api\/v1\/books\/[^/]+\/draft\/?$/i.test(req.path))
             return jsonBookDraft(req, res, next);
         if (
-            (req.method === 'PATCH' && /^\/api\/v1\/pages\/[^/]+\/scene\/?$/i.test(req.path)) ||
+            (req.method === 'PATCH' &&
+                (/^\/api\/v1\/pages\/[^/]+\/scene\/?$/i.test(req.path) ||
+                    /^\/api\/v1\/assets\/[^/]+\/?$/i.test(req.path) ||
+                    /^\/api\/v1\/admin\/library\/assets\/[^/]+\/?$/i.test(req.path))) ||
             (req.method === 'POST' &&
-                /^\/api\/v1\/pages\/[^/]+\/interaction-proposals\/?$/i.test(req.path))
+                (/^\/api\/v1\/pages\/[^/]+\/interaction-proposals\/?$/i.test(req.path) ||
+                    /^\/api\/v1\/assets\/[^/]+\/complete\/?$/i.test(req.path)))
         ) {
             return jsonScene(req, res, next);
         }

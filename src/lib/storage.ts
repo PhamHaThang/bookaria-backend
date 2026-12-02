@@ -109,6 +109,12 @@ export interface MediaStorage {
     destroy(type: StorageResourceType, id: string): Promise<void>;
     deliveryUrl(req: Delivery): string;
     prepareImage(publicId: string, transform: string, signal?: AbortSignal): Promise<string>;
+    saveThumbnail?(
+        assetId: string,
+        bytes: Uint8Array,
+        signal?: AbortSignal,
+        version?: string,
+    ): Promise<string>;
     readBytes?(
         type: StorageResourceType,
         publicId: string,
@@ -300,6 +306,27 @@ export function createR2Storage(account: R2Account, network: typeof fetch = fetc
             const url = await pending;
             signal.throwIfAborted();
             return url;
+        },
+        async saveThumbnail(
+            assetId: string,
+            bytes: Uint8Array,
+            signal = AbortSignal.timeout(30_000),
+            version?: string,
+        ) {
+            signal.throwIfAborted();
+            const key = version
+                ? `bookaria/thumbnails/${assetId}/${version}.jpg`
+                : `bookaria/thumbnails/${assetId}.jpg`;
+            path(key);
+            if (version || !(await head(key, signal))) {
+                const encoded = await renderImage(bytes, 'model-thumbnail');
+                try {
+                    await put(key, encoded, 'image/jpeg', 'jpg', signal);
+                } catch (error) {
+                    if (!(await head(key, signal))) throw error;
+                }
+            }
+            return publicUrl(key);
         },
         async listKeys(prefix: string, continuation: string | undefined, signal: AbortSignal) {
             if (!prefix.endsWith('/')) throw new Error('Cần prefix thư mục cụ thể.');

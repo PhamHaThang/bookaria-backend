@@ -36,6 +36,12 @@ import {
 import { AppError, buildPaginationMeta, toOffset } from '../../utils';
 import { parseAssetMeta } from './assets.meta';
 import { assetsRepository } from './assets.repository';
+import {
+    cleanupPreviousModelThumbnail,
+    destroyModelThumbnailKey,
+    replaceModelThumbnail,
+    saveInitialModelThumbnail,
+} from './assets.thumbnail';
 import type {
     AssetFile,
     AssetRow,
@@ -197,39 +203,57 @@ export const assetsService = {
                         quota: quota.quota,
                     });
                 }
-                const thumbnailUrl =
-                    assetType === 'IMAGE'
-                        ? await storage.prepareImage(
-                              uploadIntent.public_id,
-                              uploadIntent.purpose === 'AVATAR'
-                                  ? TRANSFORM.avatar
-                                  : TRANSFORM.assetPreview,
-                          )
-                        : null;
-                const asset = await assetsRepository.insertAsset(db, {
-                    id: assetId,
-                    ownerId: userId,
-                    type: assetType,
-                    name: body.name ?? nameFromFile(uploadIntent.file_name),
-                    publicId: uploadIntent.public_id,
-                    resourceType: uploadIntent.resource_type,
-                    thumbnailUrl,
-                    format: normalizeFormat(stored.format),
-                    sizeBytes: stored.bytes,
-                    status: needsProcessing ? 'PROCESSING' : 'READY',
-                    meta: parseAssetMeta(assetType, {
-                        purpose: uploadIntent.purpose,
-                        ...(stored.width !== null && { width: stored.width }),
-                        ...(stored.height !== null && { height: stored.height }),
-                        ...(stored.durationSec !== null && { durationSec: stored.durationSec }),
-                    }),
-                    tags: cleanTags(body.tags),
-                });
-                await assetsRepository.markUploadIntentCompleted(db, assetId);
-                const jobId = needsProcessing
-                    ? await assetsRepository.insertOptimizationJob(db, assetId, userId)
-                    : undefined;
-                return toCompleteUploadResult(storage, asset, jobId);
+                let savedThumbnailKey: string | null = null;
+                try {
+                    const thumbnailUrl =
+                        assetType === 'IMAGE'
+                            ? await storage.prepareImage(
+                                  uploadIntent.public_id,
+                                  uploadIntent.purpose === 'AVATAR'
+                                      ? TRANSFORM.avatar
+                                      : TRANSFORM.assetPreview,
+                              )
+                            : assetType === 'MODEL' && body.thumbnail
+                              ? await (async () => {
+                                    const saved = await saveInitialModelThumbnail(
+                                        storage,
+                                        assetId,
+                                        body.thumbnail as string,
+                                    );
+                                    savedThumbnailKey = saved.key;
+                                    return saved.url;
+                                })()
+                              : null;
+                    const asset = await assetsRepository.insertAsset(db, {
+                        id: assetId,
+                        ownerId: userId,
+                        type: assetType,
+                        name: body.name ?? nameFromFile(uploadIntent.file_name),
+                        publicId: uploadIntent.public_id,
+                        resourceType: uploadIntent.resource_type,
+                        thumbnailUrl,
+                        format: normalizeFormat(stored.format),
+                        sizeBytes: stored.bytes,
+                        status: needsProcessing ? 'PROCESSING' : 'READY',
+                        meta: parseAssetMeta(assetType, {
+                            purpose: uploadIntent.purpose,
+                            ...(stored.width !== null && { width: stored.width }),
+                            ...(stored.height !== null && { height: stored.height }),
+                            ...(stored.durationSec !== null && { durationSec: stored.durationSec }),
+                        }),
+                        tags: cleanTags(body.tags),
+                    });
+                    await assetsRepository.markUploadIntentCompleted(db, assetId);
+                    const jobId = needsProcessing
+                        ? await assetsRepository.insertOptimizationJob(db, assetId, userId)
+                        : undefined;
+                    return toCompleteUploadResult(storage, asset, jobId);
+                } catch (txErr) {
+                    if (savedThumbnailKey) {
+                        await destroyModelThumbnailKey(storage, savedThumbnailKey);
+                    }
+                    throw txErr;
+                }
             });
         } catch (err) {
             if (
@@ -274,7 +298,7 @@ export const assetsService = {
     },
     async updateAsset(userId: string, assetId: string, body: UpdateAssetBody): Promise<Asset> {
         const storage = requireStorage();
-        return await withTransaction(async (db) => {
+        const { updated, previousUrl, newKey } = await withTransaction(async (db) => {
             const current = await assetsRepository.lockAssetForUpdate(db, userId, assetId);
             if (!current) throw new AppError('NOT_FOUND');
 
@@ -285,9 +309,28 @@ export const assetsService = {
             if (body.license !== undefined) changes.license = blankToNull(body.license);
             if (body.authorName !== undefined) changes.author_name = blankToNull(body.authorName);
 
-            const updated = await assetsRepository.updateAsset(db, assetId, changes);
-            return toAsset(storage, updated);
+            const replaced =
+                body.thumbnail !== undefined
+                    ? await replaceModelThumbnail(storage, current, body.thumbnail)
+                    : null;
+            if (replaced) changes.thumbnail_url = replaced.url;
+
+            try {
+                const row = await assetsRepository.updateAsset(db, assetId, changes);
+                return {
+                    updated: row,
+                    previousUrl: replaced?.previousUrl ?? null,
+                    newKey: replaced?.key ?? null,
+                };
+            } catch (txErr) {
+                if (replaced) await destroyModelThumbnailKey(storage, replaced.key);
+                throw txErr;
+            }
         });
+        if (newKey) {
+            await cleanupPreviousModelThumbnail(pool, storage, assetId, previousUrl, newKey);
+        }
+        return toAsset(storage, updated);
     },
     async getAssetUsages(userId: string, assetId: string): Promise<AssetUsage[]> {
         const ownedAsset = await assetsRepository.getOwnedAsset(pool, userId, assetId);
