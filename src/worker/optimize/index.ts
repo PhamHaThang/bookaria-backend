@@ -1,6 +1,7 @@
 import { env } from '../../config';
 import { pool } from '../../db';
 import { r2Account } from '../../lib/storage';
+import { publishUploadedAsset } from '../../modules/assets/assets.library';
 import { parseAssetMeta } from '../../modules/assets/assets.meta';
 import { JobError, type JobHandler } from '../../modules/jobs/jobs.types';
 import { JobResultsSchema } from '../../schema';
@@ -20,10 +21,17 @@ export function createOptimizeHandler(
         }
         ctx.signal.throwIfAborted();
         const asset = await repository.getAssetById(pool, ctx.job.ref_id);
-        if (!ctx.job.created_by || asset.owner_id !== ctx.job.created_by) {
+        const ownerId = ctx.job.created_by;
+        if (!ownerId || asset.owner_id !== ownerId) {
             throw new JobError('INVALID_OWNER', 'Chủ sở hữu tài nguyên không khớp tác vụ.');
         }
+        const publishToLibrary = ctx.job.payload.publishToLibrary === true;
         if (asset.status === 'READY') {
+            if (publishToLibrary) {
+                ctx.onSuccess(async (db) => {
+                    await publishUploadedAsset(db, asset.id, ownerId);
+                });
+            }
             return JobResultsSchema.OPTIMIZE_ASSET.parse({
                 assetId: asset.id,
                 meta: parseAssetMeta(asset.type, asset.meta),
@@ -95,7 +103,10 @@ export function createOptimizeHandler(
         const meta = parseAssetMeta(asset.type, { ...asset.meta, ...output.meta });
         const result = JobResultsSchema.OPTIMIZE_ASSET.parse({ assetId: asset.id, meta });
         await ctx.setProgress(95);
-        ctx.onSuccess((db) => repository.saveReady(db, asset, output));
+        ctx.onSuccess(async (db) => {
+            await repository.saveReady(db, asset, output);
+            if (publishToLibrary) await publishUploadedAsset(db, asset.id, ownerId);
+        });
         return result;
     };
 }

@@ -294,6 +294,73 @@ suite('assets (tích hợp)', () => {
             },
         );
 
+        it('only Admin can request publication directly from upload completion', async () => {
+            const { token } = await signUp();
+            const { res, assetId } = await upload(token, {
+                complete: { library: { license: 'CC0', authorName: 'Tác giả' } },
+            });
+            expect(res.status).toBe(403);
+            expect(
+                (await pool.query('SELECT id FROM assets WHERE id = $1', [assetId])).rowCount,
+            ).toBe(0);
+        });
+
+        it('publishes an Admin image immediately and does not duplicate the audit log on retry', async () => {
+            const { token, userId } = await signUp();
+            await pool.query("UPDATE users SET role = 'ADMIN' WHERE id = $1", [userId]);
+            const complete = {
+                name: 'Ảnh dùng chung',
+                library: { license: 'CC0', authorName: 'Tác giả' },
+            };
+            const { res, assetId } = await upload(token, { complete });
+            expect(res.status).toBe(200);
+            expect(res.body.data.asset).toMatchObject({
+                id: assetId,
+                scope: 'library',
+                status: 'READY',
+                ...complete.library,
+            });
+            const retry = await request(app)
+                .post(`/api/v1/assets/${assetId}/complete`)
+                .set(auth(token))
+                .send(complete);
+            expect(retry.body.data.asset).toEqual(res.body.data.asset);
+            const audit = await pool.query(
+                "SELECT id FROM audit_logs WHERE target_id = $1 AND action = 'CREATE_LIBRARY_ASSET'",
+                [assetId],
+            );
+            expect(audit.rowCount).toBe(1);
+        });
+
+        it('persists the Admin library request in the optimization job and acknowledges it on retry', async () => {
+            const { token, userId } = await signUp();
+            await pool.query("UPDATE users SET role = 'ADMIN' WHERE id = $1", [userId]);
+            const complete = { library: { license: 'CC0', authorName: 'Tác giả' } };
+            const { res, assetId } = await upload(token, {
+                sign: { fileName: 'model.glb', mimeType: 'model/gltf-binary' },
+                stored: { format: 'glb', width: null, height: null },
+                complete,
+            });
+            expect(res.status).toBe(202);
+            expect(res.body.data).toMatchObject({
+                libraryRequested: true,
+                asset: { id: assetId, status: 'PROCESSING' },
+            });
+            const retry = await request(app)
+                .post(`/api/v1/assets/${assetId}/complete`)
+                .set(auth(token))
+                .send(complete);
+            expect(retry.body.data).toEqual(res.body.data);
+            const job = await pool.query('SELECT payload FROM jobs WHERE id = $1', [
+                res.body.data.jobId,
+            ]);
+            expect(job.rows[0].payload).toEqual({ publishToLibrary: true });
+            const asset = await pool.query('SELECT owner_id, license FROM assets WHERE id = $1', [
+                assetId,
+            ]);
+            expect(asset.rows[0]).toEqual({ owner_id: userId, license: 'CC0' });
+        });
+
         it('ảnh hợp lệ: 200, READY, tính dung lượng thật, có thumbnail', async () => {
             const { token, userId } = await signUp();
             const { res, assetId } = await upload(token, { stored: { bytes: 2345 } });

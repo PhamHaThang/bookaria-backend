@@ -21,7 +21,9 @@ export const assetController = {
     completeUpload: asyncHandler(async (req: Request, res: Response) => {
         const assetId = assetIdOf(req.params);
         const body = CompleteAssetBodySchema.parse(req.body);
-        const result = await assetsService.completeUpload(getAuth(res).userId, assetId, body);
+        const actor = getAuth(res);
+        if (body.library && actor.role !== 'ADMIN') throw new AppError('FORBIDDEN');
+        const result = await assetsService.completeUpload(actor.userId, assetId, body);
         res.status(result.status).json(result.body);
     }),
     getAssets: asyncHandler(async (req: Request, res: Response) => {

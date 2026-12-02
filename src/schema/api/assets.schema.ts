@@ -137,11 +137,20 @@ export const ModelThumbnailDataUrlSchema = z
     .max(MODEL_THUMBNAIL_DATA_URL_MAX_LENGTH)
     .regex(/^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/);
 
+export const LibraryAssetAttributionSchema = z.object({
+    categoryId: IdSchema.nullable().optional(),
+    license: shortText(50),
+    authorName: shortText(150),
+    sourceUrl: HttpUrlSchema.optional(),
+});
+export type LibraryAssetAttribution = z.infer<typeof LibraryAssetAttributionSchema>;
+
 /** `POST /assets/:assetId/complete`. The server verifies the file with R2, not these values. */
 export const CompleteAssetBodySchema = z.object({
     name: shortText(150).optional(),
     tags: z.array(shortText(30)).max(20).default([]),
     thumbnail: ModelThumbnailDataUrlSchema.optional(),
+    library: LibraryAssetAttributionSchema.optional(),
 });
 export type CompleteAssetBody = z.infer<typeof CompleteAssetBodySchema>;
 
@@ -154,6 +163,7 @@ export type ModelGeneration = z.infer<typeof ModelGenerationSchema>;
 export const CompleteAssetProcessingSchema = z.object({
     asset: AssetSchema.pick({ id: true, type: true, status: true, sizeBytes: true }),
     jobId: IdSchema,
+    libraryRequested: z.literal(true).optional(),
 });
 
 /** 200: page images and avatars are READY immediately. */

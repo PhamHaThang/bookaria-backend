@@ -1,5 +1,11 @@
 import { escapeLike, type Queryable } from '../../db';
-import type { AssetScope, AssetType, StorageResourceType, UploadPurpose } from '../../schema';
+import type {
+    AssetScope,
+    AssetType,
+    LibraryAssetAttribution,
+    StorageResourceType,
+    UploadPurpose,
+} from '../../schema';
 import type { AssetRow, CategoryRow, Quota, UploadIntentRow, UsageRow } from './assets.types';
 
 const INTENT_COLUMNS = `asset_id, user_id, purpose, public_id, resource_type, file_name, mime_type, size_bytes, completed_at`;
@@ -91,12 +97,13 @@ export const assetsRepository = {
             status: 'PROCESSING' | 'READY';
             meta: Record<string, unknown>;
             tags: string[];
+            library?: LibraryAssetAttribution;
         },
     ): Promise<AssetRow> {
         const { rows } = await db.query<AssetRow>(
             `INSERT INTO assets
-       (id, owner_id, type, name, original_public_id, resource_type, thumbnail_url, format, size_bytes, status, meta, tags)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
+       (id, owner_id, type, name, original_public_id, resource_type, thumbnail_url, format, size_bytes, status, meta, tags, category_id, license, author_name, source_url)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING ${ASSET_COLUMNS}`,
             [
                 a.id,
@@ -111,9 +118,27 @@ export const assetsRepository = {
                 a.status,
                 JSON.stringify(a.meta),
                 a.tags,
+                a.library?.categoryId ?? null,
+                a.library?.license ?? null,
+                a.library?.authorName ?? null,
+                a.library?.sourceUrl ?? null,
             ],
         );
         return rows[0] as AssetRow;
+    },
+    async publishUploadedAsset(
+        db: Queryable,
+        assetId: string,
+        userId: string,
+    ): Promise<AssetRow | undefined> {
+        const { rows } = await db.query<AssetRow>(
+            `UPDATE assets SET owner_id = NULL
+             WHERE id = $1 AND owner_id = $2 AND status = 'READY' AND deleted_at IS NULL
+               AND license IS NOT NULL AND author_name IS NOT NULL
+             RETURNING ${ASSET_COLUMNS}`,
+            [assetId, userId],
+        );
+        return rows[0];
     },
     async getAssetById(db: Queryable, assetId: string): Promise<AssetRow | undefined> {
         const { rows } = await db.query<AssetRow>(
@@ -383,19 +408,27 @@ export const assetsRepository = {
     },
 
     // --- JOB AND CATEGORY ---
-    async insertOptimizationJob(db: Queryable, assetId: string, userId: string): Promise<string> {
+    async insertOptimizationJob(
+        db: Queryable,
+        assetId: string,
+        userId: string,
+        publishToLibrary = false,
+    ): Promise<string> {
         const { rows } = await db.query<{ id: string }>(
-            `INSERT INTO jobs (type, ref_type, ref_id, created_by) VALUES ('OPTIMIZE_ASSET', 'ASSET', $1, $2) RETURNING id`,
-            [assetId, userId],
+            `INSERT INTO jobs (type, ref_type, ref_id, created_by, payload)
+             VALUES ('OPTIMIZE_ASSET', 'ASSET', $1, $2, $3::jsonb) RETURNING id`,
+            [assetId, userId, JSON.stringify(publishToLibrary ? { publishToLibrary: true } : {})],
         );
         return (rows[0] as { id: string }).id;
     },
-    async getJobOfAsset(db: Queryable, assetId: string): Promise<string | undefined> {
-        const { rows } = await db.query<{ id: string }>(
-            `SELECT id FROM jobs WHERE type = 'OPTIMIZE_ASSET' AND ref_type = 'ASSET' AND ref_id = $1 ORDER BY created_at DESC LIMIT 1`,
+    async getJobOfAsset(db: Queryable, assetId: string) {
+        const { rows } = await db.query<{ id: string; library_requested: boolean }>(
+            `SELECT id, payload @> '{"publishToLibrary":true}'::jsonb AS library_requested
+             FROM jobs WHERE type = 'OPTIMIZE_ASSET' AND ref_type = 'ASSET' AND ref_id = $1
+             ORDER BY created_at DESC LIMIT 1`,
             [assetId],
         );
-        return rows[0]?.id;
+        return rows[0];
     },
     async getAssetCategories(db: Queryable): Promise<CategoryRow[]> {
         const { rows } = await db.query<CategoryRow>(

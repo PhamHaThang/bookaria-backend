@@ -34,6 +34,8 @@ import {
     UploadSignatureSchema,
 } from '../../schema';
 import { AppError, buildPaginationMeta, toOffset } from '../../utils';
+import { adminRepository } from '../admin/admin.repository';
+import { publishUploadedAsset } from './assets.library';
 import { parseAssetMeta } from './assets.meta';
 import { assetsRepository } from './assets.repository';
 import {
@@ -154,6 +156,8 @@ export const assetsService = {
 
         const uploadIntent = await assetsRepository.getUploadIntentByAssetId(pool, userId, assetId);
         if (!uploadIntent) throw new AppError('NOT_FOUND');
+        if (body.library && uploadIntent.purpose !== 'ASSET')
+            throw new AppError('VALIDATION_ERROR', 'Chỉ tệp tài nguyên được thêm vào thư viện.');
 
         if (uploadIntent.purpose === 'MARKER_MIND' || uploadIntent.purpose === 'MODEL_INPUT')
             throw new AppError(
@@ -203,6 +207,10 @@ export const assetsService = {
                         quota: quota.quota,
                     });
                 }
+                const categoryId = body.library?.categoryId;
+                if (categoryId && !(await adminRepository.findCategory(db, categoryId)))
+                    throw new AppError('NOT_FOUND', 'Không tìm thấy danh mục.');
+
                 let savedThumbnailKey: string | null = null;
                 try {
                     const thumbnailUrl =
@@ -242,12 +250,25 @@ export const assetsService = {
                             ...(stored.durationSec !== null && { durationSec: stored.durationSec }),
                         }),
                         tags: cleanTags(body.tags),
+                        ...(body.library ? { library: body.library } : {}),
                     });
                     await assetsRepository.markUploadIntentCompleted(db, assetId);
-                    const jobId = needsProcessing
-                        ? await assetsRepository.insertOptimizationJob(db, assetId, userId)
-                        : undefined;
-                    return toCompleteUploadResult(storage, asset, jobId);
+                    if (!needsProcessing) {
+                        const ready = body.library
+                            ? await publishUploadedAsset(db, assetId, userId)
+                            : asset;
+                        return toCompleteUploadResult(storage, ready, undefined);
+                    }
+                    const jobId = await assetsRepository.insertOptimizationJob(
+                        db,
+                        assetId,
+                        userId,
+                        Boolean(body.library),
+                    );
+                    return toCompleteUploadResult(storage, asset, {
+                        id: jobId,
+                        library_requested: Boolean(body.library),
+                    });
                 } catch (txErr) {
                     if (savedThumbnailKey) {
                         await destroyModelThumbnailKey(storage, savedThumbnailKey);
@@ -452,9 +473,9 @@ function toAsset(storage: MediaStorage, a: AssetRow): Asset {
 function toCompleteUploadResult(
     storage: MediaStorage,
     asset: AssetRow,
-    jobId: string | undefined,
+    job: Awaited<ReturnType<typeof assetsRepository.getJobOfAsset>>,
 ): CompleteUploadResult {
-    if (asset.status === 'READY' || jobId === undefined) {
+    if (asset.status === 'READY' || job === undefined) {
         return {
             status: 200,
             body: {
@@ -474,7 +495,8 @@ function toCompleteUploadResult(
                     status: asset.status,
                     sizeBytes: Number(asset.size_bytes),
                 },
-                jobId,
+                jobId: job.id,
+                ...(job.library_requested ? { libraryRequested: true } : {}),
             }),
         },
     };

@@ -13200,6 +13200,31 @@
                                         "type": "string",
                                         "maxLength": 500000,
                                         "pattern": "^data:image\\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
+                                    },
+                                    "library": {
+                                        "type": "object",
+                                        "properties": {
+                                            "categoryId": {
+                                                "nullable": true,
+                                                "type": "string",
+                                                "format": "uuid"
+                                            },
+                                            "license": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 50
+                                            },
+                                            "authorName": {
+                                                "type": "string",
+                                                "minLength": 1,
+                                                "maxLength": 150
+                                            },
+                                            "sourceUrl": {
+                                                "type": "string",
+                                                "format": "uri"
+                                            }
+                                        },
+                                        "required": ["license", "authorName"]
                                     }
                                 }
                             }
@@ -13283,6 +13308,10 @@
                                                 "jobId": {
                                                     "type": "string",
                                                     "format": "uuid"
+                                                },
+                                                "libraryRequested": {
+                                                    "type": "boolean",
+                                                    "enum": [true]
                                                 }
                                             },
                                             "required": ["asset", "jobId"],
@@ -21286,15 +21315,6 @@
                             "schema": {
                                 "type": "object",
                                 "properties": {
-                                    "assetId": {
-                                        "type": "string",
-                                        "format": "uuid"
-                                    },
-                                    "name": {
-                                        "type": "string",
-                                        "minLength": 1,
-                                        "maxLength": 150
-                                    },
                                     "categoryId": {
                                         "nullable": true,
                                         "type": "string",
@@ -21314,6 +21334,15 @@
                                         "type": "string",
                                         "format": "uri"
                                     },
+                                    "assetId": {
+                                        "type": "string",
+                                        "format": "uuid"
+                                    },
+                                    "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 150
+                                    },
                                     "tags": {
                                         "default": [],
                                         "maxItems": 20,
@@ -21325,7 +21354,7 @@
                                         }
                                     }
                                 },
-                                "required": ["assetId", "name", "license", "authorName"]
+                                "required": ["license", "authorName", "assetId", "name"]
                             }
                         }
                     }

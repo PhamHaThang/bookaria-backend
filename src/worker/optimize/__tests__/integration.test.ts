@@ -109,6 +109,46 @@ suite('OPTIMIZE_ASSET transaction', () => {
         expect(result.job).toEqual({ status: 'SUCCEEDED', result: { assetId, meta } });
     });
 
+    it.each(['success', 'failure'] as const)(
+        'handles a queued library request after processing %s',
+        async (outcome) => {
+            const { assetId, jobId, ownerId } = await makeJob();
+            await pool.query("UPDATE users SET role = 'ADMIN' WHERE id = $1", [ownerId]);
+            await pool.query(
+                "UPDATE assets SET license = 'CC0', author_name = 'Tác giả' WHERE id = $1",
+                [assetId],
+            );
+            await pool.query(
+                'UPDATE jobs SET payload = \'{"publishToLibrary":true}\'::jsonb WHERE id = $1',
+                [jobId],
+            );
+            const { storage, modelProcessor } = fakeProcessing();
+            if (outcome === 'failure')
+                modelProcessor.mockRejectedValue(
+                    new JobError('INVALID_MODEL', 'GLB không hợp lệ.'),
+                );
+
+            const handler = createOptimizeHandler(storage, modelProcessor);
+            expect(await runJob(jobId, handler)).toBe(outcome === 'success' ? 'done' : 'failed');
+            expect(await runJob(jobId, handler)).toBe('skipped');
+
+            const asset = await pool.query(
+                'SELECT owner_id, status, license FROM assets WHERE id = $1',
+                [assetId],
+            );
+            expect(asset.rows[0]).toEqual({
+                owner_id: outcome === 'success' ? null : ownerId,
+                status: outcome === 'success' ? 'READY' : 'FAILED',
+                license: 'CC0',
+            });
+            const audit = await pool.query(
+                "SELECT id FROM audit_logs WHERE target_id = $1 AND action = 'CREATE_LIBRARY_ASSET'",
+                [assetId],
+            );
+            expect(audit.rowCount).toBe(outcome === 'success' ? 1 : 0);
+        },
+    );
+
     it('commits READY and SUCCEEDED together', async () => {
         const { assetId, jobId, ownerId } = await makeJob();
         const { storage, modelProcessor } = fakeProcessing();
