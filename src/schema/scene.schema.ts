@@ -403,6 +403,10 @@ export const ActionSchema = z.discriminatedUnion('type', [
         assetId: IdSchema,
         loop: z.boolean().default(false),
         volume: z.number().min(0).max(1).default(1),
+        /** When omitted, replaces other active voice/interactive audio while keeping BGM ducked (or replaces BGM if looping / BGM object). */
+        interrupt: z.enum(['channel', 'all', 'none']).optional(),
+        /** Wait until playback ends before advancing to the next workflow step. */
+        waitForEnd: z.boolean().optional(),
         delayMsSchema,
     }),
     /** Without `assetId`, stops every audio of the page. */

@@ -9258,6 +9258,17 @@
                                                                     "minimum": 0,
                                                                     "maximum": 1
                                                                 },
+                                                                "interrupt": {
+                                                                    "type": "string",
+                                                                    "enum": [
+                                                                        "channel",
+                                                                        "all",
+                                                                        "none"
+                                                                    ]
+                                                                },
+                                                                "waitForEnd": {
+                                                                    "type": "boolean"
+                                                                },
                                                                 "delayMsSchema": {
                                                                     "default": 0,
                                                                     "type": "integer",
@@ -27815,6 +27826,13 @@
                                 "minimum": 0,
                                 "maximum": 1
                             },
+                            "interrupt": {
+                                "type": "string",
+                                "enum": ["channel", "all", "none"]
+                            },
+                            "waitForEnd": {
+                                "type": "boolean"
+                            },
                             "delayMsSchema": {
                                 "default": 0,
                                 "type": "integer",
@@ -31742,6 +31760,13 @@
                                 "type": "number",
                                 "minimum": 0,
                                 "maximum": 1
+                            },
+                            "interrupt": {
+                                "type": "string",
+                                "enum": ["channel", "all", "none"]
+                            },
+                            "waitForEnd": {
+                                "type": "boolean"
                             },
                             "delayMsSchema": {
                                 "default": 0,
