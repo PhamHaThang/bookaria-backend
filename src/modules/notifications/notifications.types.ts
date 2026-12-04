@@ -1,6 +1,7 @@
 import type { JobType, NotificationType } from '../../schema';
 
 export type NotificationEvent =
+    | { type: 'MODEL_UPLOAD_PROCESSING_FAILED'; assetId: string; name: string; reason: string }
     | { type: 'MODEL_GENERATION_SUCCEEDED'; assetId: string; name: string }
     | { type: 'MODEL_GENERATION_FAILED'; jobId: string; assetId?: string; name: string }
     | { type: 'JOB_SUCCEEDED'; job: JobType; bookId: string; bookTitle: string }

@@ -135,13 +135,27 @@ async function isCurrentAttempt(db: Queryable, job: JobRow): Promise<boolean> {
 
 async function settleFailedJob(db: Queryable, job: JobRow, error: PublicError): Promise<void> {
     await jobsRepository.markJobAsFailed(db, job.id, error);
-    await onJobFailed(db, job, error.message);
-    await notifyFailure(db, job);
+    const asset = await onJobFailed(db, job, error.message);
+    await notifyFailure(db, job, asset?.type === 'MODEL' ? asset : undefined, error.message);
 }
 
-async function notifyFailure(db: Queryable, job: JobRow): Promise<void> {
+async function notifyFailure(
+    db: Queryable,
+    job: JobRow,
+    uploadedModel: { id: string; name: string } | undefined,
+    reason: string,
+): Promise<void> {
     if (!job.created_by) return;
     if (await notifyModelGeneration(db, job, false)) return;
+    if (uploadedModel) {
+        await notificationsService.notify(db, job.created_by, {
+            type: 'MODEL_UPLOAD_PROCESSING_FAILED',
+            assetId: uploadedModel.id,
+            name: uploadedModel.name,
+            reason,
+        });
+        return;
+    }
     const book = await jobsRepository.getBookOfJob(db, job.ref_type, job.ref_id);
     if (!book) return;
     await notificationsService.notify(db, job.created_by, {

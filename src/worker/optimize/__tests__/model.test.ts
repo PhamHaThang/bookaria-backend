@@ -355,7 +355,8 @@ describe('optimizeModel', () => {
         const io = await modelIO();
         const input = await io.writeBinary(texturedModel(image));
         await expect(optimizeModel(input, new AbortController().signal)).rejects.toMatchObject({
-            code: 'INVALID_TEXTURE',
+            code: 'TEXTURE_TOO_LARGE',
+            message: expect.stringContaining('4096 × 4096'),
         });
     });
 

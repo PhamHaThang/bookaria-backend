@@ -146,6 +146,22 @@ suite('OPTIMIZE_ASSET transaction', () => {
                 [assetId],
             );
             expect(audit.rowCount).toBe(outcome === 'success' ? 1 : 0);
+            const notices = await pool.query(
+                'SELECT type,title,body,link FROM notifications WHERE user_id=$1',
+                [ownerId],
+            );
+            expect(notices.rows).toEqual(
+                outcome === 'success'
+                    ? []
+                    : [
+                          {
+                              type: 'JOB_FAILED',
+                              title: 'Chưa xử lý được mô hình 3D',
+                              body: '“Mô hình thử”. GLB không hợp lệ.',
+                              link: `/assets/${assetId}`,
+                          },
+                      ],
+            );
         },
     );
 
@@ -223,6 +239,27 @@ suite('OPTIMIZE_ASSET transaction', () => {
             asset: { status: 'FAILED', optimized_public_id: null },
             job: { status: 'FAILED', result: null },
         });
+    });
+
+    it('notifies about an uploaded model only after the last attempt fails', async () => {
+        const { assetId, jobId, ownerId } = await makeJob();
+        const { storage, modelProcessor } = fakeProcessing();
+        modelProcessor.mockRejectedValue(new JobError('TIMEOUT', 'Hãy thử lại sau.', true));
+        const handler = createOptimizeHandler(storage, modelProcessor);
+
+        await expect(runJob(jobId, handler)).rejects.toMatchObject({ code: 'TIMEOUT' });
+        await expect(runJob(jobId, handler)).rejects.toMatchObject({ code: 'TIMEOUT' });
+        expect(
+            (await pool.query('SELECT id FROM notifications WHERE user_id=$1', [ownerId])).rowCount,
+        ).toBe(0);
+
+        expect(await runJob(jobId, handler)).toBe('failed');
+        const notices = await pool.query('SELECT body,link FROM notifications WHERE user_id=$1', [
+            ownerId,
+        ]);
+        expect(notices.rows).toEqual([
+            { body: '“Mô hình thử”. Hãy thử lại sau.', link: `/assets/${assetId}` },
+        ]);
     });
 
     it('marks the asset failed when the last attempt expires', async () => {

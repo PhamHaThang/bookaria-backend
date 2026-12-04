@@ -102,14 +102,20 @@ export async function optimizeModel(input: Uint8Array, signal: AbortSignal) {
         // Kiểm tra xem model có dùng extension chưa được hỗ trợ hay không.
         const supported = new Set(ALL_EXTENSIONS.map((ext) => ext.EXTENSION_NAME));
         if ((jsonDoc.json.extensionsUsed ?? []).some((name) => !supported.has(name))) {
-            throw new JobError('UNSUPPORTED_MODEL', 'Mô hình dùng extension chưa được hỗ trợ.');
+            throw new JobError(
+                'UNSUPPORTED_MODEL',
+                'Mô hình dùng tiện ích glTF chưa được hỗ trợ. Hãy tắt tiện ích đó trong phần xuất tệp rồi xuất lại GLB.',
+            );
         }
 
         // Kiểm tra độ phức tạp của model.
         const declaredBytes = (jsonDoc.json.buffers ?? []).reduce((n, b) => n + b.byteLength, 0);
         const elements = (jsonDoc.json.accessors ?? []).reduce((n, a) => n + a.count, 0);
         if (declaredBytes > 128 * 1024 * 1024 || elements > 4_000_000) {
-            throw new JobError('MODEL_COMPLEX', 'Mô hình quá phức tạp để xử lý.');
+            throw new JobError(
+                'MODEL_COMPLEX',
+                'Mô hình có quá nhiều dữ liệu. Hãy giảm số đa giác hoặc độ phân giải texture rồi xuất lại GLB.',
+            );
         }
 
         // Đọc Document glTF.
@@ -197,8 +203,17 @@ export async function optimizeModel(input: Uint8Array, signal: AbortSignal) {
                 );
                 texture.setImage(output);
             }
-        } catch {
-            throw new JobError('INVALID_TEXTURE', 'Texture hỏng hoặc vượt giới hạn 16 megapixel.');
+        } catch (error) {
+            if (error instanceof Error && error.message === 'Input image exceeds pixel limit') {
+                throw new JobError(
+                    'TEXTURE_TOO_LARGE',
+                    'Texture vượt giới hạn số điểm ảnh. Hãy giảm kích thước từng texture xuống 4096 × 4096 hoặc nhỏ hơn rồi xuất lại GLB.',
+                );
+            }
+            throw new JobError(
+                'INVALID_TEXTURE',
+                'Không đọc được texture. Hãy kiểm tra ảnh texture và xuất lại GLB có nhúng ảnh PNG, JPEG hoặc WebP.',
+            );
         }
         signal.throwIfAborted();
     }

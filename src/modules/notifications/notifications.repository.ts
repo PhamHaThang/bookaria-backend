@@ -35,6 +35,13 @@ const cut = (text: string, max: number) =>
 
 export function buildNotification(e: NotificationEvent): NotificationContent {
     switch (e.type) {
+        case 'MODEL_UPLOAD_PROCESSING_FAILED':
+            return {
+                type: 'JOB_FAILED',
+                title: 'Chưa xử lý được mô hình 3D',
+                body: `“${cut(e.name, TITLE_MAX)}”. ${e.reason}`,
+                link: `/assets/${e.assetId}`,
+            };
         case 'MODEL_GENERATION_SUCCEEDED':
             return {
                 type: 'JOB_SUCCEEDED',

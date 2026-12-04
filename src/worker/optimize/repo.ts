@@ -37,16 +37,13 @@ export const optimizeRepository = {
             );
         }
     },
-    async saveFailed(
-        db: Queryable,
-        assetId: string,
-        ownerId: string,
-        message: string,
-    ): Promise<void> {
-        await db.query(
+    async saveFailed(db: Queryable, assetId: string, ownerId: string, message: string) {
+        const { rows } = await db.query<Pick<AssetRow, 'id' | 'name' | 'type'>>(
             `UPDATE assets SET status = 'FAILED', error = $2
-      WHERE id = $1 AND owner_id = $3 AND deleted_at IS NULL AND status = 'PROCESSING'`,
+            WHERE id = $1 AND owner_id = $3 AND deleted_at IS NULL AND status = 'PROCESSING'
+            RETURNING id, name, type`,
             [assetId, message, ownerId],
         );
+        return rows[0];
     },
 };
