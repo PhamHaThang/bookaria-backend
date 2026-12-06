@@ -10,7 +10,8 @@ import { AppError } from '../../utils';
 
 const VOICES_MAX_TIMEOUT_MS = 45_000;
 const WARMUP_MAX_TIMEOUT_MS = 60_000;
-const VOICES_CACHE_TTL_MS = 10 * 60 * 1000;
+const VOICES_FRESH_TTL_MS = 60 * 60 * 1000;
+const VOICES_STALE_TTL_MS = 24 * 60 * 60 * 1000;
 const TRANSIENT_UPSTREAM_STATUSES = new Set([502, 503, 504]);
 
 type VoicesList = ReturnType<typeof NarrationVoicesSchema.parse>;
@@ -18,7 +19,8 @@ type VoicesList = ReturnType<typeof NarrationVoicesSchema.parse>;
 // shortcut: concurrency is per API process; move generation to jobs before adding API replicas.
 const activeUsers = new Set<string>();
 
-let voicesCache: { key: string; voices: VoicesList; expiresAt: number } | null = null;
+let voicesCache: { key: string; voices: VoicesList; fetchedAt: number } | null = null;
+const voicesRefreshInFlight = new Map<string, Promise<VoicesList>>();
 let warmupInFlight: Promise<void> | null = null;
 
 class TransientTtsError extends Error {}
@@ -145,40 +147,88 @@ export async function warmUpNarration(): Promise<void> {
 
 export function resetNarrationStateForTest(): void {
     voicesCache = null;
+    voicesRefreshInFlight.clear();
     warmupInFlight = null;
+}
+
+async function fetchAndCacheVoices(
+    cacheKey: string,
+    signal: AbortSignal,
+    shouldUseCache: boolean,
+): Promise<VoicesList> {
+    const response = await requestTts('/voices', signal);
+    const voices = NarrationVoicesSchema.parse(
+        JSON.parse((await readBytes(response, 16000)).toString('utf8')),
+    );
+    if (shouldUseCache) {
+        voicesCache = {
+            key: cacheKey,
+            voices,
+            fetchedAt: Date.now(),
+        };
+    }
+    return voices;
+}
+
+function refreshVoicesInBackground(cacheKey: string, timeoutMs: number): Promise<VoicesList> {
+    const existing = voicesRefreshInFlight.get(cacheKey);
+    if (existing) return existing;
+    const task = fetchAndCacheVoices(cacheKey, AbortSignal.timeout(timeoutMs), true).finally(() => {
+        if (voicesRefreshInFlight.get(cacheKey) === task) voicesRefreshInFlight.delete(cacheKey);
+    });
+    voicesRefreshInFlight.set(cacheKey, task);
+    return task;
 }
 
 export async function narrationVoices(
     signal: AbortSignal,
     options: { useCache?: boolean; timeoutMs?: number } = {},
 ) {
+    if (!env.ZEROTTS_URL)
+        throw new AppError('AI_UNAVAILABLE', 'Dịch vụ tạo lời đọc chưa được cấu hình.');
     const cacheKey = `${getTtsBaseUrl()}|${env.ZEROTTS_API_KEY}`;
     const shouldUseCache = options.useCache ?? env.NODE_ENV !== 'test';
-    if (
-        shouldUseCache &&
-        voicesCache &&
-        voicesCache.key === cacheKey &&
-        voicesCache.expiresAt > Date.now()
-    ) {
-        if (env.NODE_ENV !== 'test') void warmUpNarration();
-        return voicesCache.voices;
+    const timeoutMs = options.timeoutMs ?? Math.min(env.ZEROTTS_TIMEOUT_MS, VOICES_MAX_TIMEOUT_MS);
+
+    if (shouldUseCache && voicesCache && voicesCache.key === cacheKey) {
+        const age = Date.now() - voicesCache.fetchedAt;
+        if (age < VOICES_FRESH_TTL_MS) {
+            if (env.NODE_ENV !== 'test') void warmUpNarration();
+            return voicesCache.voices;
+        }
+        if (age < VOICES_STALE_TTL_MS) {
+            void refreshVoicesInBackground(cacheKey, timeoutMs).catch((err) => {
+                logger.debug({ err }, 'Chưa thể làm mới danh sách giọng ZeroTTS trong nền.');
+            });
+            return voicesCache.voices;
+        }
     }
 
-    const timeoutMs = options.timeoutMs ?? Math.min(env.ZEROTTS_TIMEOUT_MS, VOICES_MAX_TIMEOUT_MS);
     const combined = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
     try {
-        const response = await requestTts('/voices', combined);
-        const voices = NarrationVoicesSchema.parse(
-            JSON.parse((await readBytes(response, 16000)).toString('utf8')),
-        );
         if (shouldUseCache) {
-            voicesCache = {
-                key: cacheKey,
-                voices,
-                expiresAt: Date.now() + VOICES_CACHE_TTL_MS,
-            };
+            const pending = refreshVoicesInBackground(cacheKey, timeoutMs);
+            return await new Promise<VoicesList>((resolve, reject) => {
+                const onAbort = () =>
+                    reject(combined.reason ?? new DOMException('Aborted', 'AbortError'));
+                if (combined.aborted) {
+                    onAbort();
+                    return;
+                }
+                combined.addEventListener('abort', onAbort, { once: true });
+                pending.then(
+                    (voices) => {
+                        combined.removeEventListener('abort', onAbort);
+                        resolve(voices);
+                    },
+                    (err) => {
+                        combined.removeEventListener('abort', onAbort);
+                        reject(err);
+                    },
+                );
+            });
         }
-        return voices;
+        return await fetchAndCacheVoices(cacheKey, combined, false);
     } catch (cause) {
         if (signal.aborted && env.NODE_ENV !== 'test') void warmUpNarration();
         unavailable(

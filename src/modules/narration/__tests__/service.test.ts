@@ -116,6 +116,43 @@ describe('narration.service cold-start resilience', () => {
         expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
+    it('deduplicates concurrent /voices cold-start fetches and serves stale-while-revalidate after fresh TTL', async () => {
+        let resolveFirst!: (response: Response) => void;
+        mockFetch.mockImplementationOnce(
+            () =>
+                new Promise((resolve) => {
+                    resolveFirst = resolve;
+                }),
+        );
+
+        const p1 = narrationVoices(new AbortController().signal, { useCache: true });
+        const p2 = narrationVoices(new AbortController().signal, { useCache: true });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        resolveFirst(new Response(JSON.stringify(voicesPayload), { status: 200 }));
+        const [first, second] = await Promise.all([p1, p2]);
+        expect(first).toEqual(voicesPayload);
+        expect(second).toEqual(voicesPayload);
+
+        const updatedPayload = [...voicesPayload, { id: 'giahuy', name: 'Gia Huy' }];
+        mockFetch.mockResolvedValueOnce(
+            new Response(JSON.stringify(updatedPayload), { status: 200 }),
+        );
+        const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+        try {
+            const stale = await narrationVoices(new AbortController().signal, { useCache: true });
+            expect(stale).toEqual(voicesPayload);
+            await vi.waitFor(async () => {
+                const refreshed = await narrationVoices(new AbortController().signal, {
+                    useCache: true,
+                });
+                expect(refreshed).toEqual(updatedPayload);
+            });
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+        } finally {
+            nowSpy.mockRestore();
+        }
+    });
+
     it('warms up /health non-blockingly and deduplicates concurrent warmups', async () => {
         let resolveHealth!: (response: Response) => void;
         mockFetch.mockImplementationOnce(
