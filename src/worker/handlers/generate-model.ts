@@ -1,9 +1,36 @@
+import { setTimeout as delay } from 'node:timers/promises';
 import sharp from 'sharp';
+import { logger } from '../../config';
 import { pool } from '../../db';
 import { createR2Storage, r2Account, UPLOAD_FOLDER } from '../../lib/storage';
 import { assetsRepository } from '../../modules/assets/assets.repository';
 import { JobError, type JobHandler } from '../../modules/jobs/jobs.types';
 import { cancelModel, generateModel } from '../../modules/model-generation/runpod';
+
+export async function storeGeneratedModel(
+    storage: Pick<ReturnType<typeof createR2Storage>, 'put' | 'head'>,
+    key: string,
+    model: Buffer,
+    signal: AbortSignal,
+    retryDelayMs = 1000,
+): Promise<number> {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= 3; attempt++) {
+        try {
+            await storage.put(key, model, 'model/gltf-binary', 'glb', signal);
+            return model.length;
+        } catch (error) {
+            lastError = error;
+            if (signal.aborted) throw error;
+            const existing = await storage.head(key, signal).catch(() => null);
+            if (existing) return Number(existing.get('content-length'));
+            if (attempt < 3 && retryDelayMs > 0) {
+                await delay(attempt * retryDelayMs, undefined, { signal });
+            }
+        }
+    }
+    throw lastError;
+}
 
 export function createGenerateModelHandler(
     storage: Pick<ReturnType<typeof createR2Storage>, 'get' | 'put' | 'head'>,
@@ -70,8 +97,7 @@ export function createGenerateModelHandler(
                     },
                     ctx.setProgress,
                 );
-                await storage.put(key, model, 'model/gltf-binary', 'glb', signal);
-                size = model.length;
+                size = await storeGeneratedModel(storage, key, model, signal);
             }
             if (!Number.isSafeInteger(size) || size <= 0 || size > 50 * 1024 * 1024)
                 throw new JobError('INVALID_MODEL', 'Dung lượng mô hình không hợp lệ.');
@@ -99,6 +125,10 @@ export function createGenerateModelHandler(
             return { assetId: job.ref_id };
         } catch (error) {
             if (error instanceof JobError) throw error;
+            logger.error(
+                { err: error, jobId: job.id, refId: job.ref_id },
+                'Tác vụ tạo 3D gặp lỗi sau khi xử lý',
+            );
             throw new JobError(
                 'MODEL_GENERATION_FAILED',
                 'Không hoàn tất được tác vụ tạo 3D. Không tự gửi lại yêu cầu RunPod.',

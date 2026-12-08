@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import { checkUploadRequest } from '../../../schema';
+import { storeGeneratedModel } from '../../../worker/handlers/generate-model';
 import { generateModel, ModelStream } from '../runpod';
 
 function fixture(external = false) {
@@ -109,6 +110,27 @@ describe('Hunyuan streamed model boundary', () => {
         });
         expect(request).toHaveBeenCalledTimes(3);
     });
+    it('retries transient stream poll errors without resubmitting the paid run request', async () => {
+        const { bytes, events } = fixture();
+        const request = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockRejectedValueOnce(new Error('temporary 502'))
+            .mockResolvedValueOnce({
+                status: 'COMPLETED',
+                stream: events.map((output) => ({ output })),
+            })
+            .mockResolvedValueOnce({ status: 'COMPLETED', stream: [] });
+        const result = await generateModel(
+            Buffer.from('image'),
+            new AbortController().signal,
+            vi.fn(),
+            vi.fn(),
+            request,
+        );
+        expect(result).toEqual(bytes);
+        expect(request).toHaveBeenCalledTimes(4);
+    });
     it('never resubmits when the paid request response is lost', async () => {
         const request = vi.fn().mockRejectedValue(new Error('connection lost'));
         await expect(
@@ -132,5 +154,40 @@ describe('Hunyuan streamed model boundary', () => {
         expect(checkUploadRequest(input).ok).toBe(true);
         expect(checkUploadRequest({ ...input, sizeBytes: input.sizeBytes + 1 }).ok).toBe(false);
         expect(checkUploadRequest({ ...input, mimeType: 'image/webp' }).ok).toBe(false);
+    });
+    it('retries transient R2 upload failures and recovers when the object is already stored', async () => {
+        const model = Buffer.from('glb-bytes');
+        const putRetry = vi
+            .fn()
+            .mockRejectedValueOnce(new Error('R2 trả HTTP 503.'))
+            .mockResolvedValueOnce(undefined);
+        const headMissing = vi.fn().mockResolvedValue(null);
+        await expect(
+            storeGeneratedModel(
+                { put: putRetry, head: headMissing },
+                'bookaria/u/a',
+                model,
+                new AbortController().signal,
+                0,
+            ),
+        ).resolves.toBe(model.length);
+        expect(putRetry).toHaveBeenCalledTimes(2);
+
+        const putConflict = vi
+            .fn()
+            .mockRejectedValueOnce(new Error('Tệp R2 đã tồn tại; không ghi đè.'));
+        const headFound = vi
+            .fn()
+            .mockResolvedValue(new Headers({ 'content-length': String(model.length) }));
+        await expect(
+            storeGeneratedModel(
+                { put: putConflict, head: headFound },
+                'bookaria/u/a',
+                model,
+                new AbortController().signal,
+                0,
+            ),
+        ).resolves.toBe(model.length);
+        expect(putConflict).toHaveBeenCalledTimes(1);
     });
 });

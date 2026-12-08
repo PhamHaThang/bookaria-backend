@@ -198,8 +198,17 @@ export async function generateModel(
             'generate3d.texture_completed': 80,
             'generate3d.glb_export': 85,
         };
+        let consecutivePollFailures = 0;
         for (;;) {
-            const state = await request(`stream/${remoteId}`, deadline);
+            let state: Record<string, unknown>;
+            try {
+                state = await request(`stream/${remoteId}`, deadline);
+                consecutivePollFailures = 0;
+            } catch (pollError) {
+                if (deadline.aborted || ++consecutivePollFailures >= 3) throw pollError;
+                await delay(2000, undefined, { signal: deadline });
+                continue;
+            }
             if (
                 state.error ||
                 ['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(String(state.status))
