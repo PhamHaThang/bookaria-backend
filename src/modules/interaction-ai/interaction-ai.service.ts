@@ -7,10 +7,10 @@ import {
     type InteractionAiBody,
     InteractionAiResultSchema,
 } from '../../schema/api/interaction-ai.schema';
-import { AssetMetaSchema } from '../../schema/asset.schema';
 import { pageWidthMm } from '../../schema/marker.schema';
 import { PageSettingsSchema, SCENE_LIMITS } from '../../schema/scene.schema';
 import { AppError, fieldError } from '../../utils/api-error';
+import { parseAssetMeta } from '../assets/assets.meta';
 import { assetsRepository } from '../assets/assets.repository';
 import { pagesRepository } from '../pages/pages.repository';
 import { type CapabilityAsset, proposeInteraction } from './generation';
@@ -537,7 +537,7 @@ export async function createInteractionProposal(
                     'scene',
                     'Có tài nguyên không sẵn sàng hoặc bạn không có quyền sử dụng.',
                 );
-            const meta = AssetMetaSchema.parse(asset.meta);
+            const meta = parseAssetMeta(asset.type, asset.meta);
             assets.push({
                 id,
                 type: asset.type,
@@ -557,7 +557,7 @@ export async function createInteractionProposal(
             if (assets.length >= 24) break;
             if (includedIds.has(asset.id.toLowerCase())) continue;
             includedIds.add(asset.id.toLowerCase());
-            const meta = AssetMetaSchema.parse(asset.meta);
+            const meta = parseAssetMeta(asset.type, asset.meta);
             assets.push({
                 id: asset.id,
                 type: asset.type,

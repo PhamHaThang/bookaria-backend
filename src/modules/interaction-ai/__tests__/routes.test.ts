@@ -595,22 +595,40 @@ suite('AI proposals API authorization and draft isolation', () => {
         expect(fromFallback.body.data.status).toBe('needs_clarification');
         expect(fromFallback.body.data.sketchfabQuery).toBeTruthy();
 
-        // 3. No false-positive sketchfabQuery for non-3D requests (audio / text).
-        mock.mockResolvedValueOnce({
-            ...completion,
-            text: JSON.stringify({
-                status: 'needs_clarification',
-                message: 'Bạn muốn chọn bản nhạc nền nào cho trang này?',
-            }),
-        });
-        const audioReq = await send({
-            instruction: 'Thêm nhạc nền rừng xanh zyx987',
-            scene,
-            revision: 0,
-            editor: { variables: [] },
-        });
-        expect(audioReq.status).toBe(200);
-        expect(audioReq.body.data.sketchfabQuery).toBeUndefined();
+        // 3. No false-positive sketchfabQuery for non-3D requests (audio / text),
+        // even when a legacy AUDIO row still has zero width/height in meta.
+        const legacyAudio = await pool.query<{ id: string }>(
+            `INSERT INTO assets(owner_id,type,name,original_public_id,resource_type,format,size_bytes,status,meta)
+             VALUES($1,'AUDIO','Legacy zero-dim audio',$2,'video','wav',100,'READY',$3::jsonb)
+             RETURNING id`,
+            [
+                userId,
+                crypto.randomUUID(),
+                JSON.stringify({ width: 0, height: 0, durationSec: 0.5 }),
+            ],
+        );
+        try {
+            mock.mockResolvedValueOnce({
+                ...completion,
+                text: JSON.stringify({
+                    status: 'needs_clarification',
+                    message: 'Bạn muốn chọn bản nhạc nền nào cho trang này?',
+                }),
+            });
+            const audioReq = await send({
+                instruction: 'Thêm nhạc nền rừng xanh zyx987',
+                scene,
+                revision: 0,
+                editor: { variables: [] },
+            });
+            expect(audioReq.status).toBe(200);
+            expect(audioReq.body.data.sketchfabQuery).toBeUndefined();
+        } finally {
+            const legacyAudioId = legacyAudio.rows[0]?.id;
+            if (legacyAudioId) {
+                await pool.query('DELETE FROM assets WHERE id = $1', [legacyAudioId]);
+            }
+        }
 
         mock.mockResolvedValueOnce({
             ...completion,
