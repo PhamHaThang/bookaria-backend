@@ -576,6 +576,16 @@ export const routes: Route[] = [
         ],
     },
     {
+        id: 'deleteModelGeneration',
+        method: 'DELETE',
+        path: '/assets/model-generations/:jobId',
+        access: 'verifiedAuthor',
+        summary: 'Xóa một tác vụ tạo mô hình 3D đã thất bại khỏi danh sách tài nguyên',
+        params: params.jobId,
+        responses: { 204: null },
+        errors: ['NOT_FOUND', 'JOB_IN_PROGRESS'],
+    },
+    {
         id: 'getNarrationVoices',
         method: 'GET',
         path: '/assets/narration/voices',

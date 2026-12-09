@@ -17,11 +17,38 @@ const toGeneration = (row: JobRow) =>
 
 export async function listModelGenerations(userId: string) {
     const { rows } = await pool.query<JobRow>(
-        `SELECT * FROM jobs WHERE type='GENERATE_MODEL' AND created_by=$1
+        `SELECT * FROM jobs
+         WHERE type='GENERATE_MODEL'
+           AND created_by=$1
+           AND COALESCE((payload->>'dismissed')::boolean, false) = false
          ORDER BY created_at DESC LIMIT 50`,
         [userId],
     );
     return rows.map(toGeneration);
+}
+
+export async function deleteModelGeneration(userId: string, jobId: string): Promise<void> {
+    const { rows } = await pool.query<Pick<JobRow, 'id' | 'status' | 'payload'>>(
+        `SELECT id, status, payload FROM jobs
+         WHERE id = $1 AND type = 'GENERATE_MODEL' AND created_by = $2`,
+        [jobId, userId],
+    );
+    const job = rows[0];
+    if (!job || job.payload?.dismissed === true) {
+        throw new AppError('NOT_FOUND', 'Không tìm thấy tác vụ tạo mô hình 3D.');
+    }
+    if (job.status === 'QUEUED' || job.status === 'RUNNING') {
+        throw new AppError('JOB_IN_PROGRESS', 'Không thể xóa tác vụ tạo 3D đang chạy.');
+    }
+    if (job.status !== 'FAILED') {
+        throw new AppError('NOT_FOUND', 'Chỉ có thể xóa tác vụ tạo 3D đã thất bại.');
+    }
+    await pool.query(
+        `UPDATE jobs
+         SET payload = COALESCE(payload, '{}'::jsonb) || '{"dismissed": true}'::jsonb
+         WHERE id = $1 AND created_by = $2 AND type = 'GENERATE_MODEL' AND status = 'FAILED'`,
+        [jobId, userId],
+    );
 }
 
 export async function createModelGeneration(userId: string, inputId: string) {

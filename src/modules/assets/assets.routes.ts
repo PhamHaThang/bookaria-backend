@@ -24,6 +24,7 @@ export const assetsRouter = (options: { rateLimit: boolean }) => {
         }),
         modelGenerationController,
     );
+    router.delete('/model-generations/:jobId', modelGenerationController);
 
     router.get('/narration/voices', narrationController);
     router.post(

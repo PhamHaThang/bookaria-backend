@@ -277,4 +277,49 @@ suite('image-to-3D API and worker', () => {
             expect.any(AbortSignal),
         );
     });
+    it('allows owners to dismiss failed model generations while blocking active jobs and other users', async () => {
+        const owner = await author();
+        const other = await author();
+        const active = await submit(owner, (await input(owner)).assetId);
+        expect(active.status).toBe(202);
+        const activeId = active.body.data.id as string;
+
+        // Active (QUEUED) job cannot be deleted.
+        expect(
+            (
+                await request(app)
+                    .delete(`/api/v1/assets/model-generations/${activeId}`)
+                    .set(owner.headers)
+            ).status,
+        ).toBe(409);
+
+        await pool.query("UPDATE jobs SET status='FAILED' WHERE id=$1", [activeId]);
+
+        // Another user cannot delete it.
+        expect(
+            (
+                await request(app)
+                    .delete(`/api/v1/assets/model-generations/${activeId}`)
+                    .set(other.headers)
+            ).status,
+        ).toBe(404);
+
+        // Owner deletes failed job -> 204, hidden from list, second delete -> 404.
+        expect(
+            (
+                await request(app)
+                    .delete(`/api/v1/assets/model-generations/${activeId}`)
+                    .set(owner.headers)
+            ).status,
+        ).toBe(204);
+        const list = await request(app).get('/api/v1/assets/model-generations').set(owner.headers);
+        expect(list.body.data).toEqual([]);
+        expect(
+            (
+                await request(app)
+                    .delete(`/api/v1/assets/model-generations/${activeId}`)
+                    .set(owner.headers)
+            ).status,
+        ).toBe(404);
+    });
 });
