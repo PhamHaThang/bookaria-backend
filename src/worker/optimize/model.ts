@@ -4,6 +4,7 @@ import {
     type Material,
     NodeIO,
     type Texture,
+    type TextureInfo,
 } from '@gltf-transform/core';
 import { ALL_EXTENSIONS, EXTTextureWebP } from '@gltf-transform/extensions';
 import { draco, simplify, unpartition, weld } from '@gltf-transform/functions';
@@ -73,6 +74,152 @@ function materialsWithVertexAlpha(doc: Document): Set<Material> {
         }
     }
     return result;
+}
+
+function copyTextureInfo(src: TextureInfo | null, dst: TextureInfo | null): void {
+    if (!src || !dst) return;
+    dst.setTexCoord(src.getTexCoord());
+    dst.setWrapS(src.getWrapS());
+    dst.setWrapT(src.getWrapT());
+    const mag = src.getMagFilter();
+    if (mag !== null) dst.setMagFilter(mag);
+    const min = src.getMinFilter();
+    if (min !== null) dst.setMinFilter(min);
+    const transform = src.getExtension('KHR_texture_transform');
+    if (transform) dst.setExtension('KHR_texture_transform', transform);
+}
+
+async function mergeRgbAndAlphaTextures(
+    emissiveTexture: Texture,
+    alphaTexture: Texture,
+): Promise<{ bytes: Uint8Array; mimeType: 'image/png' | 'image/webp' } | null> {
+    const rgbBytes = emissiveTexture.getImage();
+    const alphaBytes = alphaTexture.getImage();
+    if (!rgbBytes || !alphaBytes) return null;
+
+    const alphaMeta = await sharp(Buffer.from(alphaBytes), {
+        limitInputPixels: TEXTURE_MAX_PIXELS,
+    }).metadata();
+    if (!alphaMeta.hasAlpha) return null;
+
+    const rgbImage = sharp(Buffer.from(rgbBytes), { limitInputPixels: TEXTURE_MAX_PIXELS });
+    const rgbMeta = await rgbImage.metadata();
+    const width = rgbMeta.width;
+    const height = rgbMeta.height;
+    if (!width || !height) return null;
+
+    const alphaRaw = await sharp(Buffer.from(alphaBytes), { limitInputPixels: TEXTURE_MAX_PIXELS })
+        .ensureAlpha()
+        .resize(width, height, { fit: 'fill' })
+        .extractChannel(3)
+        .raw()
+        .toBuffer();
+
+    // Bỏ qua ghép kênh nếu toàn bộ pixel alpha đều đặc hoàn toàn (tránh nhân đôi texture vô ích).
+    let hasTransparency = false;
+    for (let i = 0; i < alphaRaw.length; i++) {
+        if ((alphaRaw[i] ?? 255) < 255) {
+            hasTransparency = true;
+            break;
+        }
+    }
+    if (!hasTransparency) return null;
+
+    const rgbRaw = await rgbImage.removeAlpha().toColorspace('srgb').raw().toBuffer();
+    const pipeline = sharp(rgbRaw, { raw: { width, height, channels: 3 } }).joinChannel(alphaRaw, {
+        raw: { width, height, channels: 1 },
+    });
+    const mimeType = emissiveTexture.getMimeType() === 'image/webp' ? 'image/webp' : 'image/png';
+    const merged =
+        mimeType === 'image/webp'
+            ? await pipeline.webp({ lossless: true }).toBuffer()
+            : await pipeline.png({ compressionLevel: 9 }).toBuffer();
+    return { bytes: new Uint8Array(merged), mimeType };
+}
+
+function clamp01(value: number): number {
+    return Math.min(1, Math.max(0, value));
+}
+
+/**
+ * Chuẩn hoá các vật liệu chỉ tô màu qua `emissive` với `baseColor` đen (rất phổ biến trên Sketchfab):
+ * - Với `KHR_materials_unlit`: Three.js dùng `MeshBasicMaterial` (bỏ qua hoàn toàn `emissiveTexture`/`emissiveFactor`),
+ *   nên cần chuyển màu từ `emissive` sang `baseColor` (và ghép kênh alpha nếu `baseColorTexture` chỉ dùng để cắt viền).
+ * - Với PBR thường có `emissiveTexture` + `baseColor` đen: đảm bảo `emissiveFactor` không bị `[0,0,0]`
+ *   và tắt lóa nhựa khi không có map metallic/roughness hay normal.
+ */
+async function normalizeEmissiveMaterials(doc: Document, signal: AbortSignal): Promise<void> {
+    const mergedCache = new Map<string, Texture>();
+    const replacedTextures = new Set<Texture>();
+    const allTextures = doc.getRoot().listTextures();
+
+    for (const material of doc.getRoot().listMaterials()) {
+        signal.throwIfAborted();
+        const [r, g, b, a] = material.getBaseColorFactor();
+        const isBlackBase = r <= 0.05 && g <= 0.05 && b <= 0.05;
+        if (!isBlackBase) continue;
+
+        const [er, eg, eb] = material.getEmissiveFactor();
+        const hasEmissiveColor = er > 0.01 || eg > 0.01 || eb > 0.01;
+        const emissiveTexture = material.getEmissiveTexture();
+        if (!emissiveTexture && !hasEmissiveColor) continue;
+
+        const isUnlit = Boolean(material.getExtension('KHR_materials_unlit'));
+        const baseTexture = material.getBaseColorTexture();
+
+        if (isUnlit) {
+            const factor: [number, number, number] = hasEmissiveColor
+                ? [clamp01(er), clamp01(eg), clamp01(eb)]
+                : [1, 1, 1];
+            const emissiveInfo = material.getEmissiveTextureInfo();
+            if (emissiveTexture && baseTexture && baseTexture !== emissiveTexture) {
+                const cacheKey = `${allTextures.indexOf(emissiveTexture)}:${allTextures.indexOf(baseTexture)}`;
+                let merged = mergedCache.get(cacheKey);
+                if (!merged) {
+                    const result = await mergeRgbAndAlphaTextures(emissiveTexture, baseTexture);
+                    if (result) {
+                        merged = doc
+                            .createTexture(`${emissiveTexture.getName() || 'emissive'}_rgba`)
+                            .setMimeType(result.mimeType)
+                            .setImage(result.bytes);
+                        mergedCache.set(cacheKey, merged);
+                    }
+                }
+                replacedTextures.add(baseTexture);
+                if (merged) replacedTextures.add(emissiveTexture);
+                material.setBaseColorTexture(merged ?? emissiveTexture);
+                copyTextureInfo(emissiveInfo, material.getBaseColorTextureInfo());
+            } else if (emissiveTexture) {
+                material.setBaseColorTexture(emissiveTexture);
+                copyTextureInfo(emissiveInfo, material.getBaseColorTextureInfo());
+            }
+            material.setBaseColorFactor([factor[0], factor[1], factor[2], a]);
+            material.setEmissiveTexture(null);
+            material.setEmissiveFactor([0, 0, 0]);
+            material.setExtension('KHR_materials_emissive_strength', null);
+            continue;
+        }
+
+        if (emissiveTexture) {
+            if (!hasEmissiveColor) {
+                material.setEmissiveFactor([1, 1, 1]);
+            }
+            if (
+                !baseTexture &&
+                !material.getMetallicRoughnessTexture() &&
+                !material.getNormalTexture()
+            ) {
+                material.setMetallicFactor(0);
+                material.setRoughnessFactor(1);
+            }
+        }
+    }
+
+    for (const texture of replacedTextures) {
+        if (texture.listParents().length <= 1) {
+            texture.dispose();
+        }
+    }
 }
 
 /**
@@ -304,7 +451,8 @@ export async function optimizeModel(input: Uint8Array, signal: AbortSignal) {
         signal.throwIfAborted();
     }
 
-    // Chuẩn hoá alphaMode cho các vật liệu BLEND bị xuất nhầm trước khi nén và ghi GLB.
+    // Chuẩn hoá vật liệu unlit/emissive đen và alphaMode BLEND bị xuất nhầm trước khi nén và ghi GLB.
+    await normalizeEmissiveMaterials(doc, signal);
     await normalizeBlendMaterials(doc, signal);
 
     // GLB output has no PNG/JPEG fallback, so WebP support must be declared as required.

@@ -1,5 +1,10 @@
 import { Document, Format, NodeIO } from '@gltf-transform/core';
-import { EXTTextureWebP } from '@gltf-transform/extensions';
+import {
+    EXTTextureWebP,
+    KHRMaterialsEmissiveStrength,
+    KHRMaterialsUnlit,
+    KHRTextureTransform,
+} from '@gltf-transform/extensions';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { ASSET_MAX_BYTES, MODEL_MAX_DOWNLOAD_BYTES } from '../../../schema';
@@ -472,6 +477,234 @@ describe('optimizeModel', () => {
         );
         const decodedVertex = await io.readBinary(vertexOut.bytes);
         expect(decodedVertex.getRoot().listMaterials()[0]?.getAlphaMode()).toBe('BLEND');
+    });
+
+    it('chuyển emissiveTexture sang baseColor cho vật liệu KHR_materials_unlit có baseColor đen và giữ UV transform', async () => {
+        const colorPng = await sharp({
+            create: { width: 8, height: 8, channels: 3, background: { r: 220, g: 120, b: 255 } },
+        })
+            .png()
+            .toBuffer();
+        const doc = new Document();
+        const unlitExt = doc.createExtension(KHRMaterialsUnlit);
+        const strengthExt = doc.createExtension(KHRMaterialsEmissiveStrength);
+        const transformExt = doc.createExtension(KHRTextureTransform);
+        const buffer = doc.createBuffer();
+        const positions = doc
+            .createAccessor()
+            .setType('VEC3')
+            .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+            .setBuffer(buffer);
+        const uvs = doc
+            .createAccessor()
+            .setType('VEC2')
+            .setArray(new Float32Array([0, 0, 1, 0, 0, 1]))
+            .setBuffer(buffer);
+        const emissiveTex = doc
+            .createTexture('Emissive')
+            .setMimeType('image/png')
+            .setImage(colorPng);
+        const mat = doc
+            .createMaterial('unlit-emissive')
+            .setBaseColorFactor([0, 0, 0, 0.55])
+            .setEmissiveFactor([1, 0.8, 0.9])
+            .setEmissiveTexture(emissiveTex)
+            .setAlphaMode('BLEND')
+            .setExtension('KHR_materials_unlit', unlitExt.createUnlit())
+            .setExtension(
+                'KHR_materials_emissive_strength',
+                strengthExt.createEmissiveStrength().setEmissiveStrength(2),
+            );
+        mat.getEmissiveTextureInfo()?.setExtension(
+            'KHR_texture_transform',
+            transformExt.createTransform().setScale([2, 2]).setOffset([0.25, 0.5]),
+        );
+        const prim = doc
+            .createPrimitive()
+            .setAttribute('POSITION', positions)
+            .setAttribute('TEXCOORD_0', uvs)
+            .setMaterial(mat);
+        doc.createScene().addChild(doc.createNode().setMesh(doc.createMesh().addPrimitive(prim)));
+
+        const io = await modelIO();
+        const output = await optimizeModel(await io.writeBinary(doc), new AbortController().signal);
+        const decoded = await io.readBinary(output.bytes);
+        const outMat = decoded.getRoot().listMaterials()[0];
+        expect(outMat?.getExtension('KHR_materials_unlit')).toBeTruthy();
+        expect(outMat?.getExtension('KHR_materials_emissive_strength')).toBeNull();
+        expect(outMat?.getBaseColorTexture()).toBeTruthy();
+        expect(outMat?.getEmissiveTexture()).toBeNull();
+        expect(outMat?.getEmissiveFactor()).toEqual([0, 0, 0]);
+        expect(outMat?.getBaseColorFactor().map((n) => Number(n.toFixed(2)))).toEqual([
+            1, 0.8, 0.9, 0.55,
+        ]);
+        expect(outMat?.getAlphaMode()).toBe('BLEND');
+        const uvTransform = outMat
+            ?.getBaseColorTextureInfo()
+            ?.getExtension('KHR_texture_transform') as {
+            getScale(): [number, number];
+            getOffset(): [number, number];
+        } | null;
+        expect(uvTransform?.getScale()).toEqual([2, 2]);
+        expect(uvTransform?.getOffset()).toEqual([0.25, 0.5]);
+    });
+
+    it('ghép RGB từ emissiveTexture và alpha từ baseColorTexture cho vật liệu unlit cutout', async () => {
+        const rgbPng = await sharp({
+            create: { width: 16, height: 16, channels: 3, background: { r: 210, g: 90, b: 180 } },
+        })
+            .png()
+            .toBuffer();
+        const alphaPixels = Buffer.alloc(16 * 16 * 4);
+        for (let i = 0; i < 16 * 16; i++) {
+            alphaPixels.set([0, 0, 0, i < 128 ? 255 : 0], i * 4);
+        }
+        const maskPng = await sharp(alphaPixels, { raw: { width: 16, height: 16, channels: 4 } })
+            .png()
+            .toBuffer();
+
+        const doc = texturedModel(maskPng, 'image/png');
+        const unlitExt = doc.createExtension(KHRMaterialsUnlit);
+        const mat = doc.getRoot().listMaterials()[0];
+        if (!mat) throw new Error('Missing material');
+        const emissiveTex = doc
+            .createTexture('BodyColor')
+            .setMimeType('image/png')
+            .setImage(rgbPng);
+        mat.setBaseColorFactor([0, 0, 0, 1])
+            .setEmissiveFactor([1, 1, 1])
+            .setEmissiveTexture(emissiveTex)
+            .setExtension('KHR_materials_unlit', unlitExt.createUnlit());
+
+        const io = await modelIO();
+        const output = await optimizeModel(await io.writeBinary(doc), new AbortController().signal);
+        const decoded = await io.readBinary(output.bytes);
+        const outMat = decoded.getRoot().listMaterials()[0];
+        expect(outMat?.getAlphaMode()).toBe('MASK');
+        expect(outMat?.getDoubleSided()).toBe(true);
+        expect(outMat?.getEmissiveTexture()).toBeNull();
+        // Cả 2 texture cũ không còn ai dùng nên được giải phóng, chỉ còn 1 texture RGBA đã ghép.
+        expect(decoded.getRoot().listTextures()).toHaveLength(1);
+        const mergedBytes = outMat?.getBaseColorTexture()?.getImage();
+        expect(mergedBytes).toBeTruthy();
+        const rawMerged = await sharp(Buffer.from(mergedBytes ?? []))
+            .raw()
+            .toBuffer();
+        // Pixel đầu: RGB của emissive + alpha 255; pixel cuối: RGB của emissive + alpha 0.
+        expect([rawMerged[0], rawMerged[1], rawMerged[2], rawMerged[3]]).toEqual([
+            210, 90, 180, 255,
+        ]);
+        const last = (16 * 16 - 1) * 4;
+        expect([
+            rawMerged[last],
+            rawMerged[last + 1],
+            rawMerged[last + 2],
+            rawMerged[last + 3],
+        ]).toEqual([210, 90, 180, 0]);
+    });
+
+    it('tái sử dụng emissiveTexture mà không ghép khi baseColorTexture có alpha đặc 100%', async () => {
+        const rgbPng = await sharp({
+            create: { width: 8, height: 8, channels: 3, background: { r: 60, g: 180, b: 90 } },
+        })
+            .png()
+            .toBuffer();
+        const opaqueRgba = await sharp({
+            create: {
+                width: 8,
+                height: 8,
+                channels: 4,
+                background: { r: 0, g: 0, b: 0, alpha: 1 },
+            },
+        })
+            .png()
+            .toBuffer();
+
+        const doc = texturedModel(opaqueRgba, 'image/png');
+        const unlitExt = doc.createExtension(KHRMaterialsUnlit);
+        const mat = doc.getRoot().listMaterials()[0];
+        if (!mat) throw new Error('Missing material');
+        const emissiveTex = doc.createTexture('Color').setMimeType('image/png').setImage(rgbPng);
+        mat.setBaseColorFactor([0, 0, 0, 1])
+            .setEmissiveFactor([1, 1, 1])
+            .setEmissiveTexture(emissiveTex)
+            .setExtension('KHR_materials_unlit', unlitExt.createUnlit());
+
+        const io = await modelIO();
+        const output = await optimizeModel(await io.writeBinary(doc), new AbortController().signal);
+        const decoded = await io.readBinary(output.bytes);
+        expect(decoded.getRoot().listTextures()).toHaveLength(1);
+        expect(
+            Buffer.from(decoded.getRoot().listTextures()[0]?.getImage() ?? []).equals(rgbPng),
+        ).toBe(true);
+        expect(decoded.getRoot().listMaterials()[0]?.getAlphaMode()).toBe('OPAQUE');
+    });
+
+    it('sửa PBR baseColor đen có emissiveTexture nhưng emissiveFactor [0,0,0] và giữ nguyên PBR thường', async () => {
+        const texPng = await sharp({
+            create: { width: 8, height: 8, channels: 3, background: { r: 240, g: 200, b: 40 } },
+        })
+            .png()
+            .toBuffer();
+        const doc = new Document();
+        const buffer = doc.createBuffer();
+        const positions = doc
+            .createAccessor()
+            .setType('VEC3')
+            .setArray(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0]))
+            .setBuffer(buffer);
+        const uvs = doc
+            .createAccessor()
+            .setType('VEC2')
+            .setArray(new Float32Array([0, 0, 1, 0, 0, 1]))
+            .setBuffer(buffer);
+        const tex = doc.createTexture('Glow').setMimeType('image/png').setImage(texPng);
+        const brokenMat = doc
+            .createMaterial('broken-pbr-emissive')
+            .setBaseColorFactor([0, 0, 0, 1])
+            .setEmissiveFactor([0, 0, 0])
+            .setEmissiveTexture(tex)
+            .setMetallicFactor(0.9)
+            .setRoughnessFactor(0.2);
+        const normalMat = doc
+            .createMaterial('normal-pbr')
+            .setBaseColorFactor([1, 1, 1, 1])
+            .setBaseColorTexture(tex)
+            .setEmissiveFactor([0.2, 0.2, 0.2])
+            .setEmissiveTexture(tex)
+            .setMetallicFactor(0.8)
+            .setRoughnessFactor(0.3);
+
+        const mesh = doc
+            .createMesh()
+            .addPrimitive(
+                doc
+                    .createPrimitive()
+                    .setAttribute('POSITION', positions)
+                    .setAttribute('TEXCOORD_0', uvs)
+                    .setMaterial(brokenMat),
+            )
+            .addPrimitive(
+                doc
+                    .createPrimitive()
+                    .setAttribute('POSITION', positions)
+                    .setAttribute('TEXCOORD_0', uvs)
+                    .setMaterial(normalMat),
+            );
+        doc.createScene().addChild(doc.createNode().setMesh(mesh));
+
+        const io = await modelIO();
+        const output = await optimizeModel(await io.writeBinary(doc), new AbortController().signal);
+        const decoded = await io.readBinary(output.bytes);
+        const [outBroken, outNormal] = decoded.getRoot().listMaterials();
+        expect(outBroken?.getEmissiveFactor()).toEqual([1, 1, 1]);
+        expect(outBroken?.getMetallicFactor()).toBe(0);
+        expect(outBroken?.getRoughnessFactor()).toBe(1);
+        expect(outNormal?.getEmissiveFactor().map((n) => Number(n.toFixed(1)))).toEqual([
+            0.2, 0.2, 0.2,
+        ]);
+        expect(outNormal?.getMetallicFactor()).toBeCloseTo(0.8, 3);
+        expect(outNormal?.getRoughnessFactor()).toBeCloseTo(0.3, 3);
     });
 });
 
