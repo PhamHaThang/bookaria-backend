@@ -109,7 +109,7 @@ describe('Hunyuan streamed model boundary', () => {
             input: {
                 action: 'pipeline',
                 texture_resolution: 2048,
-                face_count: 80000,
+                face_count: 40000,
                 guidance_scale: 5.5,
             },
         });
