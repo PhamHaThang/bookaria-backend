@@ -180,8 +180,9 @@ export async function generateModel(
             input: {
                 action: 'pipeline',
                 image_base64: image.toString('base64'),
-                texture_resolution: 1024,
+                texture_resolution: 2048,
                 face_count: 40000,
+                guidance_scale: 5.5,
             },
             policy: { executionTimeout: 1200000, ttl: 1800000 },
         });

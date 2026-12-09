@@ -106,7 +106,12 @@ describe('Hunyuan streamed model boundary', () => {
         expect(result).toEqual(bytes);
         expect(accepted).toHaveBeenCalledWith('remote-job');
         expect(request.mock.calls[0]?.[2]).toMatchObject({
-            input: { action: 'pipeline', texture_resolution: 1024, face_count: 40000 },
+            input: {
+                action: 'pipeline',
+                texture_resolution: 2048,
+                face_count: 80000,
+                guidance_scale: 5.5,
+            },
         });
         expect(request).toHaveBeenCalledTimes(3);
     });
