@@ -556,4 +556,76 @@ suite('AI proposals API authorization and draft isolation', () => {
             }
         }
     });
+
+    it('returns sketchfabQuery from AI or deterministic fallback only when a requested 3D model is missing', async () => {
+        // 1. AI returns English sketchfabQuery directly when model is not found in library.
+        mock.mockResolvedValueOnce({
+            ...completion,
+            text: JSON.stringify({
+                status: 'needs_clarification',
+                message: 'Hiện chưa có mô hình rồng lửa trong thư viện.',
+                sketchfabQuery: 'fire dragon',
+            }),
+        });
+        const fromAi = await send({
+            instruction: 'Thêm mô hình 3D con rồng lửa vào giữa trang',
+            scene,
+            revision: 0,
+            editor: { variables: [] },
+        });
+        expect(fromAi.status).toBe(200);
+        expect(fromAi.body.data.status).toBe('needs_clarification');
+        expect(fromAi.body.data.sketchfabQuery).toBe('fire dragon');
+
+        // 2. Deterministic fallback when user explicitly requests a 3D model and AI omits sketchfabQuery.
+        mock.mockResolvedValueOnce({
+            ...completion,
+            text: JSON.stringify({
+                status: 'needs_clarification',
+                message: 'Chưa tìm thấy mô hình tàu vũ trụ trong kho tài nguyên.',
+            }),
+        });
+        const fromFallback = await send({
+            instruction: 'Thêm mô hình 3D tàu vũ trụ zyx987',
+            scene,
+            revision: 0,
+            editor: { variables: [] },
+        });
+        expect(fromFallback.status).toBe(200);
+        expect(fromFallback.body.data.status).toBe('needs_clarification');
+        expect(fromFallback.body.data.sketchfabQuery).toBeTruthy();
+
+        // 3. No false-positive sketchfabQuery for non-3D requests (audio / text).
+        mock.mockResolvedValueOnce({
+            ...completion,
+            text: JSON.stringify({
+                status: 'needs_clarification',
+                message: 'Bạn muốn chọn bản nhạc nền nào cho trang này?',
+            }),
+        });
+        const audioReq = await send({
+            instruction: 'Thêm nhạc nền rừng xanh zyx987',
+            scene,
+            revision: 0,
+            editor: { variables: [] },
+        });
+        expect(audioReq.status).toBe(200);
+        expect(audioReq.body.data.sketchfabQuery).toBeUndefined();
+
+        mock.mockResolvedValueOnce({
+            ...completion,
+            text: JSON.stringify({
+                status: 'needs_clarification',
+                message: 'Bạn muốn đặt chữ Xin chào ở màu nào?',
+            }),
+        });
+        const textReq = await send({
+            instruction: 'Thêm chữ Xin chào lên trang',
+            scene,
+            revision: 0,
+            editor: { variables: [] },
+        });
+        expect(textReq.status).toBe(200);
+        expect(textReq.body.data.sketchfabQuery).toBeUndefined();
+    });
 });

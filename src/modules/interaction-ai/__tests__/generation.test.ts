@@ -11,6 +11,7 @@ import {
     repairMessages,
     validateCandidate,
 } from '../generation';
+import { resolveSketchfabFallbackQuery } from '../interaction-ai.service';
 
 const audio = '11111111-1111-4111-8111-111111111111';
 const model = '22222222-2222-4222-8222-222222222222';
@@ -529,5 +530,105 @@ describe('AI generation boundaries', () => {
         if (explicit.ok && explicit.output.status === 'answer') {
             expect(explicit.output.message).toContain(page2);
         }
+    });
+
+    it('preserves and sanitizes optional sketchfabQuery on clarification replies', () => {
+        const raw = JSON.stringify({
+            status: 'needs_clarification',
+            message: 'Hiện chưa có mô hình rồng lửa trong thư viện. Bạn có thể tìm trên Sketchfab.',
+            sketchfabQuery: '  "fire dragon" 11111111-1111-4111-8111-111111111111  ',
+        });
+        const checked = validateCandidate(raw, context, 'Thêm mô hình 3D rồng lửa');
+        expect(checked.ok).toBe(true);
+        if (!checked.ok || checked.output.status !== 'needs_clarification') {
+            throw new Error('expected needs_clarification output');
+        }
+        expect(checked.output.sketchfabQuery).toBe('fire dragon');
+
+        const blankOnly = validateCandidate(
+            JSON.stringify({
+                status: 'needs_clarification',
+                message: 'Chưa có mẫu phù hợp.',
+                sketchfabQuery: '11111111-1111-4111-8111-111111111111',
+            }),
+            context,
+            'Thêm mô hình',
+        );
+        expect(blankOnly.ok).toBe(true);
+        if (blankOnly.ok && blankOnly.output.status === 'needs_clarification') {
+            expect(blankOnly.output.sketchfabQuery).toBeUndefined();
+        }
+    });
+
+    it('resolves Sketchfab fallback only when 3D model is missing and never for non-model intents', () => {
+        // 1. Prefers AI-translated English keyword.
+        expect(
+            resolveSketchfabFallbackQuery({
+                status: 'needs_clarification',
+                aiSketchfabQuery: 'fire dragon',
+                libraryIntent: true,
+                assetTypes: ['MODEL'],
+                searchTerms: ['rồng lửa'],
+                choiceAssets: [],
+            }),
+        ).toBe('fire dragon');
+
+        // 2. Falls back deterministically when user explicitly requests MODEL and none matched.
+        expect(
+            resolveSketchfabFallbackQuery({
+                status: 'needs_clarification',
+                libraryIntent: true,
+                assetTypes: ['MODEL'],
+                searchTerms: ['tàu vũ trụ'],
+                choiceAssets: [],
+            }),
+        ).toBe('tàu vũ trụ');
+
+        // 3. Does not trigger fallback when a matching MODEL already exists in library choices.
+        expect(
+            resolveSketchfabFallbackQuery({
+                status: 'needs_clarification',
+                libraryIntent: true,
+                assetTypes: ['MODEL'],
+                searchTerms: ['khủng long'],
+                choiceAssets: [
+                    {
+                        id: '11111111-1111-4111-8111-111111111111',
+                        type: 'MODEL',
+                        name: 'Khủng long T-Rex',
+                        thumbnailUrl: null,
+                    },
+                ],
+            }),
+        ).toBeUndefined();
+
+        // 4. Never triggers fallback for audio, image, video, text, or non-clarification replies.
+        expect(
+            resolveSketchfabFallbackQuery({
+                status: 'needs_clarification',
+                libraryIntent: true,
+                assetTypes: ['AUDIO'],
+                searchTerms: ['nhạc rừng'],
+                choiceAssets: [],
+            }),
+        ).toBeUndefined();
+        expect(
+            resolveSketchfabFallbackQuery({
+                status: 'needs_clarification',
+                libraryIntent: true,
+                assetTypes: [],
+                searchTerms: ['xin chào'],
+                choiceAssets: [],
+            }),
+        ).toBeUndefined();
+        expect(
+            resolveSketchfabFallbackQuery({
+                status: 'edit_plan',
+                aiSketchfabQuery: 'dragon',
+                libraryIntent: true,
+                assetTypes: ['MODEL'],
+                searchTerms: ['rồng'],
+            }),
+        ).toBeUndefined();
     });
 });

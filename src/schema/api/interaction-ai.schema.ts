@@ -500,6 +500,7 @@ export const InteractionAiOutputSchema = z.discriminatedUnion('status', [
         status: z.enum(['needs_clarification', 'unsupported']),
         message: z.string().trim().min(1).max(1000),
         choices: z.array(z.string().trim().min(1).max(160)).max(4).optional(),
+        sketchfabQuery: z.string().trim().min(1).max(80).optional(),
     }),
 ]);
 
@@ -607,6 +608,7 @@ export const InteractionAiResultSchema = z.discriminatedUnion('status', [
         message: z.string().max(1000),
         choices: z.array(z.string().max(160)).max(4).optional(),
         choiceAssets: z.array(AiChoiceAssetSchema).max(12).optional(),
+        sketchfabQuery: z.string().trim().min(1).max(80).optional(),
         revision: z.int().min(0),
         usage: InteractionAiUsageSchema,
     }),

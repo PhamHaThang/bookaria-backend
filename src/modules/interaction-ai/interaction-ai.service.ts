@@ -384,6 +384,26 @@ async function checkPage(userId: string, pageId: string, revision: number) {
     return page;
 }
 
+export function resolveSketchfabFallbackQuery(input: {
+    status: string;
+    aiSketchfabQuery?: string | undefined;
+    libraryIntent: boolean;
+    assetTypes: readonly AssetType[];
+    searchTerms: readonly string[];
+    choiceAssets?: readonly AiChoiceAsset[] | undefined;
+}): string | undefined {
+    if (input.status !== 'needs_clarification' && input.status !== 'unsupported') {
+        return undefined;
+    }
+    if (input.aiSketchfabQuery) return input.aiSketchfabQuery;
+    const hasModelCandidate = Boolean(input.choiceAssets?.some((item) => item.type === 'MODEL'));
+    const wantsModel = input.libraryIntent && input.assetTypes.includes('MODEL');
+    if (wantsModel && !hasModelCandidate && input.searchTerms[0]) {
+        return input.searchTerms[0].slice(0, 80);
+    }
+    return undefined;
+}
+
 export async function createInteractionProposal(
     userId: string,
     pageId: string,
@@ -619,9 +639,19 @@ export async function createInteractionProposal(
                       allowProseFallback: libraryIntent,
                   })
                 : undefined;
+        const sketchfabQuery = resolveSketchfabFallbackQuery({
+            status: result.output.status,
+            aiSketchfabQuery:
+                'sketchfabQuery' in result.output ? result.output.sketchfabQuery : undefined,
+            libraryIntent,
+            assetTypes,
+            searchTerms,
+            choiceAssets,
+        });
         return InteractionAiResultSchema.parse({
             ...result.output,
             ...(choiceAssets ? { choiceAssets } : {}),
+            ...(sketchfabQuery ? { sketchfabQuery } : {}),
             usage: result.usage,
             revision: body.revision,
         });
