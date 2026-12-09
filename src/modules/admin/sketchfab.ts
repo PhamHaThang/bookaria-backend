@@ -349,6 +349,7 @@ export async function searchSketchfabModels(
         type: 'models',
         downloadable: 'true',
         archives_flavours: 'glb',
+        min_face_count: '1',
         count: String(SKETCHFAB_PAGE_SIZE),
     });
     if (query.q) params.set('q', query.q);
@@ -394,7 +395,7 @@ export async function searchSketchfabModels(
     const payload = rawSearchResponseSchema.parse(await response.json());
     const results = payload.results
         .map(normalizeSketchfabModel)
-        .filter((item): item is SketchfabModel => item !== null);
+        .filter((item): item is SketchfabModel => item !== null && item.faceCount > 0);
 
     return SketchfabSearchResultSchema.parse({
         configured: Boolean(authHeader),
@@ -455,14 +456,14 @@ async function fetchSketchfabThumbnail(
             signal,
             'Ảnh thu nhỏ Sketchfab vượt quá giới hạn.',
         );
-        // Cắt ảnh 16:9 của Sketchfab thành khung vuông 1:1 kín viền để không bị hai dải trắng trên/dưới.
+        // Cắt ảnh 16:9 của Sketchfab thành khung vuông 1:1 ưu tiên chủ thể (khuôn mặt/chi tiết chính).
         return await sharp(rawBytes, { limitInputPixels: 40_000_000 })
             .rotate()
             .resize({
                 width: SKETCHFAB_THUMBNAIL_SIZE,
                 height: SKETCHFAB_THUMBNAIL_SIZE,
                 fit: 'cover',
-                position: 'centre',
+                position: 'attention',
             })
             .jpeg({ quality: 88 })
             .toBuffer();
@@ -546,6 +547,12 @@ export async function importSketchfabModel(
     const model = normalizeSketchfabModel(rawModel);
     if (!model) {
         throw new AppError('INTERNAL_ERROR', 'Dữ liệu mô hình trả về từ Sketchfab không hợp lệ.');
+    }
+    if (typeof rawModel.faceCount === 'number' && rawModel.faceCount <= 0) {
+        throw new AppError(
+            'FILE_TYPE_NOT_ALLOWED',
+            'Mô hình này không có lưới tam giác (point cloud) nên không hỗ trợ hiển thị 3D trên Bookaria.',
+        );
     }
 
     // 2. Lấy đường dẫn tải tạm (hiệu lực 300 giây) cho định dạng GLB.

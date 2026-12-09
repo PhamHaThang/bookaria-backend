@@ -150,6 +150,9 @@ export const CompleteAssetBodySchema = z.object({
     name: shortText(150).optional(),
     tags: z.array(shortText(30)).max(20).default([]),
     thumbnail: ModelThumbnailDataUrlSchema.optional(),
+    authorName: shortText(150).optional(),
+    license: shortText(50).optional(),
+    sourceUrl: HttpUrlSchema.optional(),
     library: LibraryAssetAttributionSchema.optional(),
 });
 export type CompleteAssetBody = z.infer<typeof CompleteAssetBodySchema>;

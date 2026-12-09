@@ -13883,6 +13883,20 @@
                                         "maxLength": 500000,
                                         "pattern": "^data:image\\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/=]+$"
                                     },
+                                    "authorName": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 150
+                                    },
+                                    "license": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 50
+                                    },
+                                    "sourceUrl": {
+                                        "type": "string",
+                                        "format": "uri"
+                                    },
                                     "library": {
                                         "type": "object",
                                         "properties": {

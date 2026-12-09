@@ -97,6 +97,11 @@ export const assetsRepository = {
             status: 'PROCESSING' | 'READY';
             meta: Record<string, unknown>;
             tags: string[];
+            attribution?: {
+                license?: string | null;
+                authorName?: string | null;
+                sourceUrl?: string | null;
+            };
             library?: LibraryAssetAttribution;
         },
     ): Promise<AssetRow> {
@@ -119,9 +124,9 @@ export const assetsRepository = {
                 JSON.stringify(a.meta),
                 a.tags,
                 a.library?.categoryId ?? null,
-                a.library?.license ?? null,
-                a.library?.authorName ?? null,
-                a.library?.sourceUrl ?? null,
+                a.library?.license ?? a.attribution?.license ?? null,
+                a.library?.authorName ?? a.attribution?.authorName ?? null,
+                a.library?.sourceUrl ?? a.attribution?.sourceUrl ?? null,
             ],
         );
         return rows[0] as AssetRow;

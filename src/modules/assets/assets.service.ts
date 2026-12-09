@@ -250,6 +250,15 @@ export const assetsService = {
                             ...(stored.durationSec !== null && { durationSec: stored.durationSec }),
                         }),
                         tags: cleanTags(body.tags),
+                        ...(body.authorName || body.license || body.sourceUrl
+                            ? {
+                                  attribution: {
+                                      authorName: body.authorName ?? null,
+                                      license: body.license ?? null,
+                                      sourceUrl: body.sourceUrl ?? null,
+                                  },
+                              }
+                            : {}),
                         ...(body.library ? { library: body.library } : {}),
                     });
                     await assetsRepository.markUploadIntentCompleted(db, assetId);

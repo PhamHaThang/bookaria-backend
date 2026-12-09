@@ -114,6 +114,19 @@ describe('searchSketchfabModels', () => {
                             tags: [{ name: 'dinosaur' }, { name: 'Dinosaur' }, { name: 'ar' }],
                             archives: { glb: { size: 3_145_728 } },
                         },
+                        {
+                            uid: 'abcdef0123456789abcdef0123456789',
+                            name: 'Point Cloud Galaxy',
+                            viewerUrl:
+                                'https://sketchfab.com/3d-models/galaxy-abcdef0123456789abcdef0123456789',
+                            isDownloadable: true,
+                            faceCount: 0,
+                            vertexCount: 500000,
+                            animationCount: 0,
+                            user: { displayName: 'Space Lab' },
+                            license: { slug: 'by', label: 'CC Attribution' },
+                            archives: { glb: { size: 13_000_000 } },
+                        },
                     ],
                 }),
                 { status: 200, headers: { 'Content-Type': 'application/json' } },
@@ -131,6 +144,7 @@ describe('searchSketchfabModels', () => {
         expect(parsedUrl.searchParams.get('type')).toBe('models');
         expect(parsedUrl.searchParams.get('downloadable')).toBe('true');
         expect(parsedUrl.searchParams.get('archives_flavours')).toBe('glb');
+        expect(parsedUrl.searchParams.get('min_face_count')).toBe('1');
         expect(parsedUrl.searchParams.get('q')).toBe('dinosaur');
         expect(parsedUrl.searchParams.get('sort_by')).toBe('-likeCount');
         expect(parsedUrl.searchParams.get('animated')).toBe('true');
