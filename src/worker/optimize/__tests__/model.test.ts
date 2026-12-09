@@ -388,6 +388,91 @@ describe('optimizeModel', () => {
             });
         },
     );
+
+    it('chuyển vật liệu BLEND có texture đặc hoàn toàn sang OPAQUE để tránh lỗi độ sâu', async () => {
+        const opaquePng = await sharp({
+            create: {
+                width: 16,
+                height: 16,
+                channels: 4,
+                background: { r: 200, g: 50, b: 50, alpha: 1 },
+            },
+        })
+            .png()
+            .toBuffer();
+        const io = await modelIO();
+        const output = await optimizeModel(
+            await io.writeBinary(texturedModel(opaquePng, 'image/png')),
+            new AbortController().signal,
+        );
+        const decoded = await io.readBinary(output.bytes);
+        expect(decoded.getRoot().listMaterials()[0]?.getAlphaMode()).toBe('OPAQUE');
+    });
+
+    it('chuyển vật liệu BLEND dạng cắt viền (cutout) sang MASK + doubleSided', async () => {
+        const pixels = Buffer.alloc(16 * 16 * 4);
+        for (let i = 0; i < 16 * 16; i++) {
+            const alpha = i < 128 ? 255 : 0;
+            pixels.set([180, 20, 20, alpha], i * 4);
+        }
+        const cutoutPng = await sharp(pixels, { raw: { width: 16, height: 16, channels: 4 } })
+            .png()
+            .toBuffer();
+        const io = await modelIO();
+        const output = await optimizeModel(
+            await io.writeBinary(texturedModel(cutoutPng, 'image/png')),
+            new AbortController().signal,
+        );
+        const decoded = await io.readBinary(output.bytes);
+        const mat = decoded.getRoot().listMaterials()[0];
+        expect(mat?.getAlphaMode()).toBe('MASK');
+        expect(mat?.getAlphaCutoff()).toBeCloseTo(0.5, 4);
+        expect(mat?.getDoubleSided()).toBe(true);
+    });
+
+    it('giữ nguyên BLEND cho vật liệu bán trong suốt thật hoặc có vertex alpha', async () => {
+        const glassPng = await sharp({
+            create: {
+                width: 16,
+                height: 16,
+                channels: 4,
+                background: { r: 100, g: 180, b: 255, alpha: 0.4 },
+            },
+        })
+            .png()
+            .toBuffer();
+        const io = await modelIO();
+        const glassOut = await optimizeModel(
+            await io.writeBinary(texturedModel(glassPng, 'image/png')),
+            new AbortController().signal,
+        );
+        const decodedGlass = await io.readBinary(glassOut.bytes);
+        expect(decodedGlass.getRoot().listMaterials()[0]?.getAlphaMode()).toBe('BLEND');
+
+        const opaquePng = await sharp({
+            create: { width: 8, height: 8, channels: 3, background: 'blue' },
+        })
+            .png()
+            .toBuffer();
+        const vertexAlphaDoc = texturedModel(opaquePng, 'image/png');
+        const prim = vertexAlphaDoc.getRoot().listMeshes()[0]?.listPrimitives()[0];
+        const buffer = vertexAlphaDoc.getRoot().listBuffers()[0];
+        if (!prim || !buffer) throw new Error('Missing primitive');
+        prim.setAttribute(
+            'COLOR_0',
+            vertexAlphaDoc
+                .createAccessor()
+                .setType('VEC4')
+                .setArray(new Float32Array([1, 1, 1, 0.5, 1, 1, 1, 0.5, 1, 1, 1, 0.5]))
+                .setBuffer(buffer),
+        );
+        const vertexOut = await optimizeModel(
+            await io.writeBinary(vertexAlphaDoc),
+            new AbortController().signal,
+        );
+        const decodedVertex = await io.readBinary(vertexOut.bytes);
+        expect(decodedVertex.getRoot().listMaterials()[0]?.getAlphaMode()).toBe('BLEND');
+    });
 });
 
 async function expectWebP(bytes: Uint8Array, original: Uint8Array, io: NodeIO) {

@@ -1,4 +1,10 @@
-import { type Document, type JSONDocument, NodeIO, type Texture } from '@gltf-transform/core';
+import {
+    type Document,
+    type JSONDocument,
+    type Material,
+    NodeIO,
+    type Texture,
+} from '@gltf-transform/core';
 import { ALL_EXTENSIONS, EXTTextureWebP } from '@gltf-transform/extensions';
 import { draco, simplify, unpartition, weld } from '@gltf-transform/functions';
 import draco3d from 'draco3dgltf';
@@ -25,6 +31,86 @@ const TEXTURE_MAX_PIXELS = 16_777_216;
 
 // 1024px
 const TEXTURE_MAX_DIMENSION = 1024;
+
+// Ngưỡng phân loại kênh alpha cho vật liệu BLEND bị xuất nhầm (thường gặp ở GLB từ Sketchfab).
+const ALPHA_TRANSPARENT_MAX = 15;
+const ALPHA_OPAQUE_MIN = 245;
+const ALPHA_CUTOUT_MAX_SEMI_RATIO = 0.15;
+
+type TextureAlphaKind = 'OPAQUE' | 'MASK' | 'BLEND';
+
+async function classifyTextureAlpha(texture: Texture): Promise<TextureAlphaKind> {
+    const bytes = texture.getImage();
+    if (!bytes) return 'OPAQUE';
+    const image = sharp(Buffer.from(bytes), { limitInputPixels: TEXTURE_MAX_PIXELS });
+    const metadata = await image.metadata();
+    if (!metadata.hasAlpha) return 'OPAQUE';
+
+    const alpha = await image.ensureAlpha().extractChannel(3).raw().toBuffer();
+    if (!alpha.length) return 'OPAQUE';
+
+    let transparent = 0;
+    let semi = 0;
+    for (let i = 0; i < alpha.length; i++) {
+        const value = alpha[i] ?? 255;
+        if (value <= ALPHA_TRANSPARENT_MAX) transparent++;
+        else if (value < ALPHA_OPAQUE_MIN) semi++;
+    }
+    if (transparent === 0 && semi === 0) return 'OPAQUE';
+    if (semi / alpha.length <= ALPHA_CUTOUT_MAX_SEMI_RATIO) return 'MASK';
+    return 'BLEND';
+}
+
+function materialsWithVertexAlpha(doc: Document): Set<Material> {
+    const result = new Set<Material>();
+    for (const mesh of doc.getRoot().listMeshes()) {
+        for (const primitive of mesh.listPrimitives()) {
+            const material = primitive.getMaterial();
+            const colors = primitive.getAttribute('COLOR_0');
+            if (material && colors?.getType() === 'VEC4') {
+                result.add(material);
+            }
+        }
+    }
+    return result;
+}
+
+/**
+ * Chuẩn hoá các vật liệu `BLEND` bị xuất nhầm (tắt `depthWrite` gây lỗi xuyên thấu/đảo lớp khi xoay 3D):
+ * - Kết cấu đặc hoàn toàn → `OPAQUE`
+ * - Kết cấu cắt viền (áo choàng rách, lá cây, tóc, cánh hoa) → `MASK` + `doubleSided`
+ * - Vật liệu bán trong suốt thật (kính, nước, khói, opacity < 1, transmission, vertex alpha) → giữ `BLEND`.
+ */
+async function normalizeBlendMaterials(doc: Document, signal: AbortSignal): Promise<void> {
+    const vertexAlphaMaterials = materialsWithVertexAlpha(doc);
+    const cache = new Map<Texture, TextureAlphaKind>();
+
+    for (const material of doc.getRoot().listMaterials()) {
+        signal.throwIfAborted();
+        if (material.getAlphaMode() !== 'BLEND') continue;
+        if (material.getAlpha() < 0.99) continue;
+        if (material.getExtension('KHR_materials_transmission')) continue;
+        if (vertexAlphaMaterials.has(material)) continue;
+
+        const baseTexture = material.getBaseColorTexture();
+        if (!baseTexture) {
+            material.setAlphaMode('OPAQUE');
+            continue;
+        }
+        let kind = cache.get(baseTexture);
+        if (!kind) {
+            kind = await classifyTextureAlpha(baseTexture);
+            cache.set(baseTexture, kind);
+        }
+        if (kind === 'OPAQUE') {
+            material.setAlphaMode('OPAQUE');
+        } else if (kind === 'MASK') {
+            material.setAlphaMode('MASK');
+            material.setAlphaCutoff(0.5);
+            material.setDoubleSided(true);
+        }
+    }
+}
 
 function encodeTexture(processor: Sharp, mimeType: string) {
     return mimeType === 'image/webp'
@@ -217,6 +303,9 @@ export async function optimizeModel(input: Uint8Array, signal: AbortSignal) {
         }
         signal.throwIfAborted();
     }
+
+    // Chuẩn hoá alphaMode cho các vật liệu BLEND bị xuất nhầm trước khi nén và ghi GLB.
+    await normalizeBlendMaterials(doc, signal);
 
     // GLB output has no PNG/JPEG fallback, so WebP support must be declared as required.
     if (root.listTextures().some((texture) => texture.getMimeType() === 'image/webp')) {
