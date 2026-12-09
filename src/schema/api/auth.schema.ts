@@ -11,6 +11,10 @@ export const EmailSchema = z
     .pipe(z.email({ error: 'Email không hợp lệ' }));
 
 const utf8 = new TextEncoder();
+const HAS_UPPER = /\p{Lu}/u;
+const HAS_LOWER = /\p{Ll}/u;
+const HAS_NUMBER = /\d/;
+const HAS_SYMBOL = /[^\p{L}\d\s]/u;
 
 export const NewPasswordSchema = z
     .string()
@@ -19,7 +23,17 @@ export const NewPasswordSchema = z
     })
     .refine((password) => utf8.encode(password).length <= LIMITS.passwordMaxLength, {
         error: `Mật khẩu quá dài (tối đa ${LIMITS.passwordMaxLength} byte, ký tự có dấu chiếm nhiều byte hơn)`,
-    });
+    })
+    .refine(
+        (password) =>
+            HAS_UPPER.test(password) &&
+            HAS_LOWER.test(password) &&
+            HAS_NUMBER.test(password) &&
+            HAS_SYMBOL.test(password),
+        {
+            error: 'Mật khẩu phải gồm chữ hoa, chữ thường, chữ số và ký tự đặc biệt',
+        },
+    );
 
 export const RegisterBodySchema = z.object({
     displayName: z

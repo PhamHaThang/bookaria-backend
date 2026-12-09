@@ -104,15 +104,33 @@ suite('auth (tích hợp)', () => {
             expect(res.body.error.details.length).toBeGreaterThan(0);
         });
 
-        it('mật khẩu tính theo byte: 24 chữ "ế" (72 byte) qua, 25 chữ (75 byte) bị từ chối', async () => {
+        it('từ chối mật khẩu thiếu chữ hoa, chữ thường, chữ số hoặc ký tự đặc biệt', async () => {
+            for (const weak of ['abcdefgh1!', 'ABCDEFGH1!', 'Abcdefgh!', 'Abcdefgh1', 'Aa1!567']) {
+                const res = await request(app)
+                    .post('/api/v1/auth/register')
+                    .send({ email: uniqueEmail(), password: weak, displayName: 'A' });
+                expect(res.status).toBe(400);
+                expect(res.body.error.code).toBe('VALIDATION_ERROR');
+            }
+        });
+
+        it('mật khẩu tính theo byte: tối đa 72 byte UTF-8 qua, vượt quá bị từ chối', async () => {
             const ok = await request(app)
                 .post('/api/v1/auth/register')
-                .send({ email: uniqueEmail(), password: 'ế'.repeat(24), displayName: 'A' });
+                .send({
+                    email: uniqueEmail(),
+                    password: `Ế1!${'ế'.repeat(22)}`,
+                    displayName: 'A',
+                });
             expect(ok.status).toBe(201);
 
             const tooLong = await request(app)
                 .post('/api/v1/auth/register')
-                .send({ email: uniqueEmail(), password: 'ế'.repeat(25), displayName: 'A' });
+                .send({
+                    email: uniqueEmail(),
+                    password: `Ế1!${'ế'.repeat(23)}`,
+                    displayName: 'A',
+                });
             expect(tooLong.status).toBe(400);
             expect(tooLong.body.error.code).toBe('VALIDATION_ERROR');
         });
