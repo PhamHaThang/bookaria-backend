@@ -36,7 +36,7 @@ export function allowedFormats(purpose: UploadPurpose, type: AssetType | null): 
 export const normalizeFormat = (format: string) =>
     format.toLowerCase() === 'jpeg' ? 'jpg' : format.toLowerCase();
 
-function assertValidModelBytes(input: Buffer, format: 'glb' | 'gltf') {
+export function assertValidModelBytes(input: Buffer, format: 'glb' | 'gltf') {
     const fail = () =>
         new AppError(
             'FILE_TYPE_NOT_ALLOWED',
@@ -109,6 +109,13 @@ export interface MediaStorage {
     destroy(type: StorageResourceType, id: string): Promise<void>;
     deliveryUrl(req: Delivery): string;
     prepareImage(publicId: string, transform: string, signal?: AbortSignal): Promise<string>;
+    put?(
+        key: string,
+        bytes: Uint8Array,
+        contentType: string,
+        format: string,
+        signal?: AbortSignal,
+    ): Promise<void>;
     saveThumbnail?(
         assetId: string,
         bytes: Uint8Array,

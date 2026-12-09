@@ -37,6 +37,27 @@ export const assetsRouter = (options: { rateLimit: boolean }) => {
         narrationController,
     );
 
+    router.get(
+        '/sketchfab/search',
+        rateLimitMiddleware({
+            enabled,
+            windowMs: MINUTE,
+            limit: 30,
+            key: (_req, res) => `sketchfab-search:${getAuth(res).userId}`,
+        }),
+        assetController.searchSketchfab,
+    );
+    router.post(
+        '/sketchfab/assets',
+        rateLimitMiddleware({
+            enabled,
+            windowMs: MINUTE,
+            limit: 8,
+            key: (_req, res) => `sketchfab-import:${getAuth(res).userId}`,
+        }),
+        assetController.importSketchfab,
+    );
+
     const uploadLimit = rateLimitMiddleware({
         windowMs: MINUTE,
         limit: UPLOAD_REQUEST_PER_MINUTE,

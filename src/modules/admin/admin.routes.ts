@@ -17,6 +17,8 @@ export const adminRouter = () => {
     router.post('/library/assets', adminController.createLibraryAsset);
     router.patch('/library/assets/:assetId', adminController.updateLibraryAsset);
     router.delete('/library/assets/:assetId', adminController.deleteLibraryAsset);
+    router.get('/library/sketchfab/search', adminController.searchSketchfab);
+    router.post('/library/sketchfab/assets', adminController.importSketchfab);
     router.post('/asset-categories', adminController.createCategory);
     router.patch('/asset-categories/:categoryId', adminController.updateCategory);
     router.delete('/asset-categories/:categoryId', adminController.deleteCategory);

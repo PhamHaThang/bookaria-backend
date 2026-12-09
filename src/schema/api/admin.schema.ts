@@ -211,6 +211,58 @@ export const UpdateLibraryAssetBodySchema = z
     });
 export type UpdateLibraryAssetBody = z.infer<typeof UpdateLibraryAssetBodySchema>;
 
+export const SketchfabUidSchema = z.string().regex(/^[a-f0-9]{32}$/, {
+    error: 'Mã mô hình Sketchfab không hợp lệ',
+});
+export const SketchfabSortBySchema = z.enum(['relevance', 'likeCount', 'viewCount', 'publishedAt']);
+export type SketchfabSortBy = z.infer<typeof SketchfabSortBySchema>;
+
+export const SketchfabSearchQuerySchema = z.object({
+    q: z.string().trim().max(100).optional(),
+    cursor: z.string().trim().min(1).max(200).optional(),
+    animated: z.stringbool().optional(),
+    sortBy: SketchfabSortBySchema.default('relevance'),
+    maxFaces: z.coerce.number().int().min(1000).max(500_000).optional(),
+});
+export type SketchfabSearchQuery = z.infer<typeof SketchfabSearchQuerySchema>;
+
+export const SketchfabModelSchema = z.object({
+    uid: SketchfabUidSchema,
+    name: z.string().min(1).max(200),
+    authorName: z.string().min(1).max(150),
+    authorUrl: HttpUrlSchema.nullable(),
+    viewerUrl: HttpUrlSchema,
+    embedUrl: HttpUrlSchema,
+    thumbnailUrl: HttpUrlSchema.nullable(),
+    license: z.string().min(1).max(50),
+    licenseLabel: z.string().min(1).max(100),
+    faceCount: z.int().min(0),
+    vertexCount: z.int().min(0),
+    animationCount: z.int().min(0),
+    tags: z.array(z.string().min(1).max(30)).max(20),
+    glbBytes: z.int().min(0).nullable(),
+    isStaffPicked: z.boolean(),
+});
+export type SketchfabModel = z.infer<typeof SketchfabModelSchema>;
+
+export const SketchfabSearchResultSchema = z.object({
+    configured: z.boolean(),
+    results: z.array(SketchfabModelSchema),
+    nextCursor: z.string().nullable(),
+    previousCursor: z.string().nullable(),
+});
+export type SketchfabSearchResult = z.infer<typeof SketchfabSearchResultSchema>;
+
+export const ImportSketchfabModelBodySchema = z.object({
+    uid: SketchfabUidSchema,
+    name: shortText(150).optional(),
+    categoryId: IdSchema.nullable().optional(),
+    license: shortText(50).optional(),
+    authorName: shortText(150).optional(),
+    tags: z.array(shortText(30)).max(20).optional(),
+});
+export type ImportSketchfabModelBody = z.infer<typeof ImportSketchfabModelBodySchema>;
+
 export const CreateCategoryBodySchema = z.object({
     name: shortText(100),
     parentId: IdSchema.nullable().optional(),

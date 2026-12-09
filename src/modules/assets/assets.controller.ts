@@ -3,11 +3,14 @@ import { getAuth } from '../../middlewares';
 import {
     CompleteAssetBodySchema,
     IdSchema,
+    ImportSketchfabModelBodySchema,
     ListAssetsQuerySchema,
+    SketchfabSearchQuerySchema,
     UpdateAssetBodySchema,
     UploadSignatureBodySchema,
 } from '../../schema';
 import { AppError, asyncHandler } from '../../utils';
+import { importSketchfabModel, searchSketchfabModels } from '../admin/sketchfab';
 import { assetCategoriesService, assetsService } from './assets.service';
 
 export const assetController = {
@@ -56,6 +59,46 @@ export const assetController = {
         const assetId = assetIdOf(req.params);
         const usages = await assetsService.getAssetUsages(userId, assetId);
         res.status(200).json({ data: usages });
+    }),
+    searchSketchfab: asyncHandler(async (req: Request, res: Response) => {
+        const query = SketchfabSearchQuerySchema.parse(req.query);
+        const controller = new AbortController();
+        const cancel = () => {
+            if (!res.writableEnded) controller.abort();
+        };
+        req.once('aborted', cancel);
+        res.once('close', cancel);
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+            const result = await searchSketchfabModels(query, controller.signal);
+            if (!controller.signal.aborted) res.json({ data: result });
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+        } finally {
+            req.off('aborted', cancel);
+            res.off('close', cancel);
+        }
+    }),
+    importSketchfab: asyncHandler(async (req: Request, res: Response) => {
+        const body = ImportSketchfabModelBodySchema.parse(req.body);
+        const controller = new AbortController();
+        const cancel = () => {
+            if (!res.writableEnded) controller.abort();
+        };
+        req.once('aborted', cancel);
+        res.once('close', cancel);
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+            const result = await importSketchfabModel(getAuth(res), body, controller.signal, {
+                publishToLibrary: false,
+            });
+            if (!controller.signal.aborted) res.status(202).json({ data: result });
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+        } finally {
+            req.off('aborted', cancel);
+            res.off('close', cancel);
+        }
     }),
 };
 export const assetCategoriesController = {

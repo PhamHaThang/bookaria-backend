@@ -13,11 +13,13 @@ import {
     CreateLibraryAssetBodySchema,
     IdSchema,
     ImportBookariaMarkerBodySchema,
+    ImportSketchfabModelBodySchema,
     LibraryAssetsQuerySchema,
     MarkerAnalysisMetricsSchema,
     MarkerUploadBodySchema,
     ModerationNoteBodySchema,
     PaginationQuerySchema,
+    SketchfabSearchQuerySchema,
     TakedownBodySchema,
     UpdateBookariaMarkerBodySchema,
     UpdateCategoryBodySchema,
@@ -27,6 +29,7 @@ import { AppError, asyncHandler } from '../../utils';
 import { adminService } from './admin.service';
 import { testMarkerImage } from './marker-test';
 import { importUploadedMarker, prepareMarkerUpload } from './marker-upload';
+import { importSketchfabModel, searchSketchfabModels } from './sketchfab';
 
 export const adminController = {
     prepareMarkerUpload: asyncHandler(async (req: Request, res: Response) => {
@@ -131,6 +134,46 @@ export const adminController = {
     deleteLibraryAsset: asyncHandler(async (req: Request, res: Response) => {
         await adminService.deleteLibraryAsset(getAuth(res), assetIdOf(req.params));
         res.status(204).end();
+    }),
+
+    searchSketchfab: asyncHandler(async (req: Request, res: Response) => {
+        const query = SketchfabSearchQuerySchema.parse(req.query);
+        const controller = new AbortController();
+        const cancel = () => {
+            if (!res.writableEnded) controller.abort();
+        };
+        req.once('aborted', cancel);
+        res.once('close', cancel);
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+            const result = await searchSketchfabModels(query, controller.signal);
+            if (!controller.signal.aborted) res.json({ data: result });
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+        } finally {
+            req.off('aborted', cancel);
+            res.off('close', cancel);
+        }
+    }),
+
+    importSketchfab: asyncHandler(async (req: Request, res: Response) => {
+        const body = ImportSketchfabModelBodySchema.parse(req.body);
+        const controller = new AbortController();
+        const cancel = () => {
+            if (!res.writableEnded) controller.abort();
+        };
+        req.once('aborted', cancel);
+        res.once('close', cancel);
+        res.setHeader('Cache-Control', 'no-store');
+        try {
+            const result = await importSketchfabModel(getAuth(res), body, controller.signal);
+            if (!controller.signal.aborted) res.status(202).json({ data: result });
+        } catch (error) {
+            if (!controller.signal.aborted) throw error;
+        } finally {
+            req.off('aborted', cancel);
+            res.off('close', cancel);
+        }
     }),
 
     createCategory: asyncHandler(async (req: Request, res: Response) => {
