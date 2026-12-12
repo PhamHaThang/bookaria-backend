@@ -56,11 +56,22 @@ export function qrRect(
         throw new JobError('PRINT_QR_SPACE', 'Không còn góc trống cho QR. Chọn COVER_ONLY.');
     return result;
 }
-export function coverQrRect(request: PrintPdfBody): Rect {
+export function coverQrRect(
+    source: Pick<PrintSource, 'widthMm'>,
+    request: Pick<PrintPdfBody, 'qrPlacements'>,
+): Rect {
     const custom = request.qrPlacements?.find((p) => p.pageId === null);
-    return custom
-        ? { x: custom.xMm, y: custom.yMm, width: custom.sizeMm, height: custom.sizeMm }
-        : { x: 14, y: 16, width: 30, height: 30 };
+    if (custom) {
+        return { x: custom.xMm, y: custom.yMm, width: custom.sizeMm, height: custom.sizeMm };
+    }
+    const size = 30;
+    const margin = 14;
+    return {
+        x: Math.max(12, Number((source.widthMm - margin - size).toFixed(1))),
+        y: margin,
+        width: size,
+        height: size,
+    };
 }
 export function validatePrintLayout(source: PrintSource, request: PrintPdfBody) {
     const seen = new Set<string | null>();

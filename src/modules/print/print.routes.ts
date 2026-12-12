@@ -68,7 +68,41 @@ export function printRouter(enabled: boolean) {
                     });
                 }
                 res.setHeader('Cache-Control', 'no-store');
-                const q = coverQrRect({ kind: 'PRINT', qrMode: 'COVER_ONLY', bleedMm: 3 });
+                const q = coverQrRect(source, {});
+                const [exports, rawSettings] = await Promise.all([
+                    printRepository.latestExports(pool, id.data, version.id),
+                    printRepository.latestPrintSettings(pool, id.data),
+                ]);
+                if (version.print_pdf_public_id && !exports.some((item) => item.kind === 'PRINT')) {
+                    exports.push({
+                        kind: 'PRINT',
+                        url: storage.deliveryUrl({
+                            resourceType: 'raw',
+                            publicId: version.print_pdf_public_id,
+                        }),
+                        createdAt: null,
+                    });
+                }
+                const savedCoverQr =
+                    rawSettings?.coverQr &&
+                    rawSettings.coverQr.sizeMm >= 30 &&
+                    rawSettings.coverQr.sizeMm <= 60 &&
+                    Math.min(
+                        rawSettings.coverQr.xMm,
+                        rawSettings.coverQr.yMm,
+                        source.widthMm - rawSettings.coverQr.xMm - rawSettings.coverQr.sizeMm,
+                        source.heightMm - rawSettings.coverQr.yMm - rawSettings.coverQr.sizeMm,
+                    ) >=
+                        12 - 0.001
+                        ? rawSettings.coverQr
+                        : null;
+                const lastSettings = rawSettings
+                    ? {
+                          blankCoverBack: rawSettings.blankCoverBack,
+                          cropMarks: rawSettings.cropMarks,
+                          coverQr: savedCoverQr,
+                      }
+                    : null;
                 res.json({
                     data: PrintLayoutSchema.parse({
                         versionId: version.id,
@@ -85,6 +119,8 @@ export function printRouter(enabled: boolean) {
                         heightMm: source.heightMm,
                         coverQr: { pageId: null, xMm: q.x, yMm: q.y, sizeMm: q.width },
                         pages,
+                        exports,
+                        lastSettings,
                     }),
                 });
             } catch (error) {

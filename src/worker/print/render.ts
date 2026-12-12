@@ -82,23 +82,26 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
                         rgb(0, 0, 0),
                     );
     }
+    const hasMarks = request.cropMarks || request.bleedMm > 0;
     function sheet(width = source.widthMm, height = source.heightMm) {
-        const offset = request.bleedMm + 4,
+        const offset = hasMarks ? request.bleedMm + 4 : 0,
             page = doc.addPage([mm(width + 2 * offset), mm(height + 2 * offset)]);
         page.setTrimBox(mm(offset), mm(offset), mm(width), mm(height));
-        page.setBleedBox(
-            mm(4),
-            mm(4),
-            mm(width + 2 * request.bleedMm),
-            mm(height + 2 * request.bleedMm),
-        );
-        for (const x of [offset, offset + width]) {
-            line(page, x, 1, x, 3);
-            line(page, x, height + 2 * offset - 3, x, height + 2 * offset - 1);
-        }
-        for (const y of [offset, offset + height]) {
-            line(page, 1, y, 3, y);
-            line(page, width + 2 * offset - 3, y, width + 2 * offset - 1, y);
+        if (hasMarks) {
+            page.setBleedBox(
+                mm(4),
+                mm(4),
+                mm(width + 2 * request.bleedMm),
+                mm(height + 2 * request.bleedMm),
+            );
+            for (const x of [offset, offset + width]) {
+                line(page, x, 1, x, 3);
+                line(page, x, height + 2 * offset - 3, x, height + 2 * offset - 1);
+            }
+            for (const y of [offset, offset + height]) {
+                line(page, 1, y, 3, y);
+                line(page, width + 2 * offset - 3, y, width + 2 * offset - 1, y);
+            }
         }
         return { page, offset };
     }
@@ -213,6 +216,11 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
         });
     }
     if (request.kind === 'PRINT') {
+        const PREFETCH_AHEAD = 4;
+        const prefetchPage = (p: PrintSource['pages'][number]) => {
+            void image(p.image).catch(() => {});
+            if (p.marker.mode === 'BOOKARIA_MARKER') void image(p.marker.image).catch(() => {});
+        };
         const { page: cover, offset: o } = sheet();
         if (source.cover) {
             const value = await image(source.cover);
@@ -250,12 +258,19 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
                     });
             }
         }
-        const coverBox = coverQrRect(request);
+        const coverBox = coverQrRect(source, request);
         qr(cover, { ...coverBox, x: o + coverBox.x, y: o + coverBox.y });
-        // A blank verso keeps original content page 1 on the recto when printing duplex.
-        sheet();
+        if (request.blankCoverBack) {
+            // Optional blank verso keeps content page 1 on the recto when printing duplex.
+            sheet();
+        }
+        for (let i = 0; i < Math.min(PREFETCH_AHEAD, source.pages.length); i++) {
+            prefetchPage(source.pages[i] as PrintSource['pages'][number]);
+        }
         for (const [index, p] of source.pages.entries()) {
             signal.throwIfAborted();
+            const upcoming = source.pages[index + PREFETCH_AHEAD];
+            if (upcoming) prefetchPage(upcoming);
             const { page, offset } = sheet();
             await drawImage(page, p.image, {
                 x: offset,
@@ -279,6 +294,14 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
         }
     } else {
         const c = MARKER_STICKER_SHEET;
+        const cardFill = rgb(0.965, 0.969, 0.976),
+            cardBorder = rgb(0.867, 0.882, 0.906),
+            divider = rgb(0.863, 0.878, 0.902),
+            cutDash = rgb(0.49, 0.52, 0.56),
+            cutCorner = rgb(0.17, 0.19, 0.22),
+            pillBg = rgb(0.11, 0.125, 0.145),
+            tagFill = rgb(0.953, 0.957, 0.965),
+            white = rgb(1, 1, 1);
         const sheets = layoutMarkerStickerSheets(
             source.pages.flatMap((p, index) => {
                 if (p.marker.mode !== 'BOOKARIA_MARKER') return [];
@@ -293,54 +316,134 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
                 ];
             }),
         );
+        const topBox = (
+            page: PDFPage,
+            x: number,
+            top: number,
+            width: number,
+            height: number,
+            fill: ReturnType<typeof rgb>,
+            border?: ReturnType<typeof rgb>,
+            borderWidth = 0.45,
+        ) => {
+            page.drawRectangle({
+                x: mm(x),
+                y: mm(c.heightMm - top - height),
+                width: mm(width),
+                height: mm(height),
+                color: fill,
+                ...(border ? { borderColor: border, borderWidth } : {}),
+            });
+        };
+        const topRule = (
+            page: PDFPage,
+            x1: number,
+            top1: number,
+            x2: number,
+            top2: number,
+            color = divider,
+            thickness = 0.45,
+        ) => {
+            page.drawLine({
+                start: { x: mm(x1), y: mm(c.heightMm - top1) },
+                end: { x: mm(x2), y: mm(c.heightMm - top2) },
+                thickness,
+                color,
+            });
+        };
         const cut = (page: PDFPage, x: number, top: number, width: number, height: number) => {
             page.drawRectangle({
                 x: mm(x),
                 y: mm(c.heightMm - top - height),
                 width: mm(width),
                 height: mm(height),
-                borderColor: rgb(0.66, 0.66, 0.66),
+                color: white,
+                borderColor: cutDash,
                 borderWidth: 0.5,
-                borderDashArray: [mm(1.2), mm(1)],
+                borderDashArray: [mm(1.4), mm(1)],
             });
+            const tick = 2;
+            topRule(page, x, top, x + tick, top, cutCorner, 0.65);
+            topRule(page, x, top, x, top + tick, cutCorner, 0.65);
+            topRule(page, x + width - tick, top, x + width, top, cutCorner, 0.65);
+            topRule(page, x + width, top, x + width, top + tick, cutCorner, 0.65);
+            topRule(page, x, top + height, x + tick, top + height, cutCorner, 0.65);
+            topRule(page, x, top + height - tick, x, top + height, cutCorner, 0.65);
+            topRule(page, x + width - tick, top + height, x + width, top + height, cutCorner, 0.65);
+            topRule(page, x + width, top + height - tick, x + width, top + height, cutCorner, 0.65);
+        };
+        const centered = (
+            page: PDFPage,
+            value: string,
+            top: number,
+            size: number,
+            center: number,
+            color = black,
+        ) =>
+            text(
+                page,
+                value,
+                center - font.widthOfTextAtSize(value, size) / mm(2),
+                c.heightMm - top,
+                size,
+                color,
+            );
+        const stepBadge = (page: PDFPage, num: string, cx: number, cy: number, label: string) => {
+            page.drawEllipse({
+                x: mm(cx),
+                y: mm(c.heightMm - cy),
+                xScale: mm(2.1),
+                yScale: mm(2.1),
+                color: pillBg,
+            });
+            centered(page, num, cy + 0.82, 6.5, cx, white);
+            text(page, label, cx + 3.6, c.heightMm - (cy + 0.95), 8, black);
         };
         for (const [sheetIndex, sheet] of sheets.entries()) {
             signal.throwIfAborted();
             const page = doc.addPage([mm(c.widthMm), mm(c.heightMm)]);
-            // Vector Bookaria symbol; keep the print header sharp at any resolution.
-            for (const x of [18, 26]) {
+            // Brand mark + sheet category pill.
+            for (const x of [17.4, 24.8]) {
                 for (const [radius, color] of [
-                    [3.6, black],
-                    [2.8, rgb(1, 1, 1)],
-                    [0.95, black],
+                    [3.3, black],
+                    [2.55, white],
+                    [0.85, black],
                 ] as const)
                     page.drawEllipse({
                         x: mm(x),
-                        y: mm(c.heightMm - 19.5),
+                        y: mm(c.heightMm - 16.5),
                         xScale: mm(radius),
                         yScale: mm(radius),
                         color,
                     });
             }
-            text(page, 'Bookaria', 34, c.heightMm - 22, 18);
-            const titleLines = wrap(source.title, font, 12, mm(130));
+            text(page, 'Bookaria', 30.5, c.heightMm - 18.8, 13, black);
+            topRule(page, 55.5, 13.5, 55.5, 19.5, divider, 0.5);
+            const tag = 'TỜ TEM MARKER AR';
+            const tagWidth = font.widthOfTextAtSize(tag, 6.8) / mm(1) + 4.6;
+            topBox(page, 59, 13.6, tagWidth, 5.6, tagFill, cardBorder, 0.45);
+            text(page, tag, 59 + 2.3, c.heightMm - 17.3, 6.8, grey);
+
+            // Book title (up to 2 lines, word-wrapped).
+            const titleLines = wrap(source.title, font, 13, mm(132));
             for (const [i, value] of titleLines.slice(0, 2).entries()) {
-                let line = value;
+                let lineText = value;
                 if (i === 1 && titleLines.length > 2) {
-                    while (line && font.widthOfTextAtSize(`${line}…`, 12) > mm(130))
-                        line = line.slice(0, -1);
-                    line += '…';
+                    while (lineText && font.widthOfTextAtSize(`${lineText}…`, 13) > mm(132))
+                        lineText = lineText.slice(0, -1);
+                    lineText += '…';
                 }
-                text(page, line, 14, c.heightMm - 37 - i * 5.5, 12);
+                text(page, lineText, 14, c.heightMm - (29 + i * 5.8), 13, black);
             }
-            text(
-                page,
-                'Cắt theo nét đứt. Dán QR lên bìa, marker vào trang tương ứng.',
-                14,
-                c.heightMm - 55,
-                8.5,
-                grey,
-            );
+
+            // Compact 3-step cut & stick instructions.
+            stepBadge(page, '1', 16.1, 47.2, 'Cắt theo nét đứt');
+            stepBadge(page, '2', 64.1, 47.2, 'Dán QR lên bìa sách');
+            stepBadge(page, '3', 16.1, 54.0, 'Dán từng tem marker vào đúng số trang tương ứng');
+
+            // Framed cover QR sticker zone.
+            const qc = c.qrCard;
+            topBox(page, qc.xMm, qc.yMm, qc.widthMm, qc.heightMm, cardFill, cardBorder, 0.45);
             cut(page, c.qrFrame.xMm, c.qrFrame.yMm, c.qrFrame.widthMm, c.qrFrame.heightMm);
             qr(page, {
                 x: c.qr.xMm,
@@ -348,17 +451,30 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
                 width: c.qr.sizeMm,
                 height: c.qr.sizeMm,
             });
-            const centered = (value: string, top: number, size: number, center: number) =>
-                text(
-                    page,
-                    value,
-                    center - font.widthOfTextAtSize(value, size) / mm(2),
-                    c.heightMm - top,
-                    size,
-                );
-            centered('Quét để mở sách', 53, 8, 175);
-            centered('Dán lên bìa sách', 58, 7, 175);
+            const qrCenter = qc.xMm + qc.widthMm / 2;
+            centered(page, 'QR mở sách', 53.7, 7.5, qrCenter, black);
+            centered(page, 'Cắt & dán lên bìa', 57.3, 6.5, qrCenter, grey);
+
+            topRule(
+                page,
+                c.marginMm,
+                c.headerDividerYMm,
+                c.widthMm - c.marginMm,
+                c.headerDividerYMm,
+            );
+
+            // Symmetrical marker sticker cards.
             for (const item of sheet.items) {
+                topBox(
+                    page,
+                    item.xMm,
+                    item.yMm,
+                    item.widthMm,
+                    item.heightMm,
+                    cardFill,
+                    cardBorder,
+                    0.45,
+                );
                 cut(
                     page,
                     item.imageXMm - c.cutMarginMm,
@@ -377,19 +493,88 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
                     },
                     true,
                 );
-                const center = item.xMm + item.widthMm / 2;
-                centered(`Trang ${item.pageNumber}`, item.imageYMm + item.sizeMm + 5, 8.5, center);
-                centered(
-                    `Cạnh ${Number(item.sizeMm.toFixed(1))} mm`,
-                    item.imageYMm + item.sizeMm + 9,
-                    7.5,
-                    center,
+                const stripTop = item.imageYMm + item.sizeMm + c.cutMarginMm;
+                const stripCenterY = stripTop + (item.yMm + item.heightMm - stripTop) / 2;
+                const pageLabel = `Trang ${item.pageNumber}`;
+                const badgeHeight = 5.4;
+                const badgeWidth = font.widthOfTextAtSize(pageLabel, 7.5) / mm(1) + 4.4;
+                const badgeX = item.xMm + 4;
+                topBox(
+                    page,
+                    badgeX,
+                    stripCenterY - badgeHeight / 2,
+                    badgeWidth,
+                    badgeHeight,
+                    pillBg,
+                );
+                text(page, pageLabel, badgeX + 2.2, c.heightMm - (stripCenterY + 0.95), 7.5, white);
+                const meta = `#${item.markerNumber} · ${Number(item.sizeMm.toFixed(1))} mm`;
+                const metaWidth = font.widthOfTextAtSize(meta, 7.2) / mm(1);
+                text(
+                    page,
+                    meta,
+                    item.xMm + item.widthMm - 4 - metaWidth,
+                    c.heightMm - (stripCenterY + 0.9),
+                    7.2,
+                    grey,
                 );
             }
-            line(page, 14, 17, 196, 17);
-            text(page, 'In 100% / Actual size. Không chọn Fit to page.', 14, 10, 8, grey);
-            const footer = `Phiên bản ${input.versionNo} | Tờ ${sheetIndex + 1}/${sheets.length}`;
-            text(page, footer, 196 - font.widthOfTextAtSize(footer, 8) / mm(1), 10, 8, grey);
+
+            // Footer: 50 mm scale calibration bar + print notice & sheet counter.
+            topRule(
+                page,
+                c.marginMm,
+                c.footerDividerYMm,
+                c.widthMm - c.marginMm,
+                c.footerDividerYMm,
+            );
+            const sb = c.scaleBar;
+            text(page, 'Thước kiểm tra 50 mm (in 100%)', sb.xMm, c.heightMm - 284.2, 6.8, grey);
+            topRule(page, sb.xMm, sb.yMm, sb.xMm + sb.widthMm, sb.yMm, pillBg, 0.55);
+            for (let offset = 0; offset <= sb.widthMm; offset += 5) {
+                const tickH =
+                    offset === 0 || offset === sb.widthMm ? 2.6 : offset % 10 === 0 ? 2 : 1.2;
+                topRule(
+                    page,
+                    sb.xMm + offset,
+                    sb.yMm - tickH,
+                    sb.xMm + offset,
+                    sb.yMm,
+                    pillBg,
+                    0.45,
+                );
+            }
+            text(page, '0', sb.xMm, c.heightMm - 291.6, 6, grey);
+            centered(page, '25', 291.6, 6, sb.xMm + sb.widthMm / 2, grey);
+            const endLabel = '50 mm';
+            text(
+                page,
+                endLabel,
+                sb.xMm + sb.widthMm - font.widthOfTextAtSize(endLabel, 6) / mm(1),
+                c.heightMm - 291.6,
+                6,
+                grey,
+            );
+
+            const rightEdge = c.widthMm - c.marginMm;
+            const printHint = 'In 100% / Actual size · Không chọn Fit to page';
+            text(
+                page,
+                printHint,
+                rightEdge - font.widthOfTextAtSize(printHint, 7.5) / mm(1),
+                c.heightMm - 285,
+                7.5,
+                black,
+            );
+            const footer = `Phiên bản ${input.versionNo} · Tờ ${sheetIndex + 1}/${sheets.length} · ${sheet.items.length} tem`;
+            text(
+                page,
+                footer,
+                rightEdge - font.widthOfTextAtSize(footer, 7.5) / mm(1),
+                c.heightMm - 290.2,
+                7.5,
+                grey,
+            );
             await input.progress?.(10 + Math.round((75 * (sheetIndex + 1)) / sheets.length));
         }
     }
@@ -404,15 +589,32 @@ export async function renderPrintPdf(input: RenderInput): Promise<Buffer> {
     return bytes;
 }
 function wrap(value: string, font: PDFFont, size: number, width: number): string[] {
+    const normalized = value.normalize('NFC').replaceAll(/\s+/g, ' ').trim();
+    if (!normalized) return [];
     const lines: string[] = [];
     let line = '';
-    for (const char of value.normalize('NFC').replaceAll(/\s+/g, ' ')) {
-        if (font.widthOfTextAtSize(line + char, size) > width && line) {
-            lines.push(line.trim());
+    for (const word of normalized.split(' ')) {
+        const candidate = line ? `${line} ${word}` : word;
+        if (font.widthOfTextAtSize(candidate, size) <= width) {
+            line = candidate;
+            continue;
+        }
+        if (line) {
+            lines.push(line);
             line = '';
         }
-        line += char;
+        if (font.widthOfTextAtSize(word, size) <= width) {
+            line = word;
+            continue;
+        }
+        for (const char of word) {
+            if (font.widthOfTextAtSize(line + char, size) > width && line) {
+                lines.push(line);
+                line = '';
+            }
+            line += char;
+        }
     }
-    if (line.trim()) lines.push(line.trim());
+    if (line) lines.push(line);
     return lines;
 }

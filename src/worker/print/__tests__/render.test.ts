@@ -6,7 +6,7 @@ import {
     layoutMarkerStickerSheets,
     MARKER_STICKER_SHEET,
 } from '../../../schema';
-import { markerRect, mm, overlaps, qrRect, validatePrintLayout } from '../layout';
+import { coverQrRect, markerRect, mm, overlaps, qrRect, validatePrintLayout } from '../layout';
 import { type RenderInput, renderPrintPdf } from '../render';
 import { readFont, sampleImages, sampleSource } from './fixtures';
 
@@ -18,7 +18,13 @@ function required<T>(value: T | undefined): T {
 async function input(): Promise<RenderInput> {
     return {
         source: sampleSource(),
-        request: { kind: 'PRINT', qrMode: 'COVER_ONLY', bleedMm: 3 },
+        request: {
+            kind: 'PRINT',
+            qrMode: 'COVER_ONLY',
+            bleedMm: 3,
+            blankCoverBack: true,
+            cropMarks: true,
+        },
         versionNo: 2,
         url: 'https://viewer.example.com/b/demo',
         fontBytes: await readFont(),
@@ -195,7 +201,13 @@ describe('physical print layout and PDF', () => {
         expect(box.width).toBeCloseTo(40, 1);
         expect(box.x).toBeCloseTo(12, 1);
         expect(() =>
-            validatePrintLayout(s, { kind: 'PRINT', qrMode: 'COVER_ONLY', bleedMm: 3 }),
+            validatePrintLayout(s, {
+                kind: 'PRINT',
+                qrMode: 'COVER_ONLY',
+                bleedMm: 3,
+                blankCoverBack: false,
+                cropMarks: false,
+            }),
         ).not.toThrow();
     });
     it('rejects small/out-of-page markers without quietly moving or scaling them', () => {
@@ -205,7 +217,13 @@ describe('physical print layout and PDF', () => {
             if (p.marker.mode !== 'BOOKARIA_MARKER') throw new Error('fixture');
             Object.assign(p.marker.transform, change);
             expect(() =>
-                validatePrintLayout(s, { kind: 'PRINT', qrMode: 'COVER_ONLY', bleedMm: 0 }),
+                validatePrintLayout(s, {
+                    kind: 'PRINT',
+                    qrMode: 'COVER_ONLY',
+                    bleedMm: 0,
+                    blankCoverBack: false,
+                    cropMarks: false,
+                }),
             ).toThrow(/Marker/);
         }
     });
@@ -215,17 +233,58 @@ describe('physical print layout and PDF', () => {
         expect(overlaps(qrRect(s, p), required(markerRect(s, p)), 4)).toBe(false);
         p.marker = { mode: 'CUSTOM_MARKER' };
         expect(() =>
-            validatePrintLayout(s, { kind: 'PRINT', qrMode: 'ALL_AR_PAGES', bleedMm: 3 }),
+            validatePrintLayout(s, {
+                kind: 'PRINT',
+                qrMode: 'ALL_AR_PAGES',
+                bleedMm: 3,
+                blankCoverBack: false,
+                cropMarks: false,
+            }),
         ).toThrow(/Custom/);
         expect(() =>
-            validatePrintLayout(s, { kind: 'MARKER_SHEET', qrMode: 'COVER_ONLY', bleedMm: 3 }),
+            validatePrintLayout(s, {
+                kind: 'MARKER_SHEET',
+                qrMode: 'COVER_ONLY',
+                bleedMm: 3,
+                blankCoverBack: false,
+                cropMarks: false,
+            }),
         ).toThrow(/không có/);
+    });
+    it('places the default cover QR at the bottom-right corner with 14 mm margins', () => {
+        expect(coverQrRect(sampleSource(210, 297), {})).toEqual({
+            x: 166,
+            y: 14,
+            width: 30,
+            height: 30,
+        });
+        expect(coverQrRect(sampleSource(148, 210), {})).toEqual({
+            x: 104,
+            y: 14,
+            width: 30,
+            height: 30,
+        });
+    });
+    it('omits blank cover verso and crop marks by default for exact finished-size printing', async () => {
+        const args = await input();
+        args.request.bleedMm = 0;
+        args.request.blankCoverBack = false;
+        args.request.cropMarks = false;
+        const pdf = await PDFDocument.load(await renderPrintPdf(args));
+        expect(pdf.getPageCount()).toBe(3); // Cover + two content pages, no blank verso.
+        const page = required(pdf.getPages()[1]);
+        expect(page.getWidth()).toBeCloseTo(mm(210), 5);
+        expect(page.getHeight()).toBeCloseTo(mm(297), 5);
+        expect(page.getTrimBox().x).toBeCloseTo(0, 5);
+        expect(page.getTrimBox().width).toBeCloseTo(mm(210), 5);
     });
     it.each([0, 3, 10])(
         'writes distinct Media/Trim/Bleed boxes for %i mm allowance without shrinking content',
         async (bleed) => {
             const args = await input();
             args.request.bleedMm = bleed;
+            args.request.blankCoverBack = true;
+            args.request.cropMarks = true;
             const bytes = await renderPrintPdf(args),
                 pdf = await PDFDocument.load(bytes),
                 page = required(pdf.getPages()[2]);

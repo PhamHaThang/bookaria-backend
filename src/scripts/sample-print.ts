@@ -8,7 +8,13 @@ await mkdir(destination, { recursive: true });
 for (const kind of ['PRINT', 'MARKER_SHEET'] as const) {
     const bytes = await renderPrintPdf({
         source: sampleSource(),
-        request: { kind, qrMode: 'COVER_ONLY', bleedMm: 3 },
+        request: {
+            kind,
+            qrMode: 'COVER_ONLY',
+            bleedMm: 0,
+            blankCoverBack: false,
+            cropMarks: false,
+        },
         versionNo: 1,
         url: 'https://viewer.example.com/b/bookaria-layout-demo',
         fontBytes: await readFont(),

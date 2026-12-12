@@ -163,7 +163,7 @@ suite('EXPORT_PDF publication consistency', () => {
         const outcome = await runJob(job, p.handler);
         expect(outcome, JSON.stringify((await jobState(job)).error)).toBe('done');
         const pdf = await PDFDocument.load([...p.uploads.values()][0] as Buffer);
-        const trim = pdf.getPages()[2]?.getTrimBox();
+        const trim = pdf.getPages()[1]?.getTrimBox();
         expect(trim?.width).toBeCloseTo((180 * 72) / 25.4, 5);
         expect(trim?.height).toBeCloseTo((270 * 72) / 25.4, 5);
     });
@@ -346,7 +346,7 @@ suite('EXPORT_PDF publication consistency', () => {
             pdf = await PDFDocument.load(bytes),
             v = (await versions(s))[0];
         expect(pdf.getTitle()).toContain(s.source.title);
-        expect(pdf.getPages()[2]?.getTrimBox().width).toBeCloseTo((210 * 72) / 25.4, 5);
+        expect(pdf.getPages()[1]?.getTrimBox().width).toBeCloseTo((210 * 72) / 25.4, 5);
         expect(v.print_pdf_public_id).toBe([...p.uploads.keys()][0]);
         expect((await jobState(job)).result.kind).toBe('PRINT');
         expect(

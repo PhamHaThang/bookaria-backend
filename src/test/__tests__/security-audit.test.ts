@@ -145,7 +145,13 @@ describe('Security Verification — Worker, Schemas & Storage Guards (Offline)',
 
         const base = {
             source: sampleSource(),
-            request: { kind: 'PRINT' as const, qrMode: 'COVER_ONLY' as const, bleedMm: 3 as const },
+            request: {
+                kind: 'PRINT' as const,
+                qrMode: 'COVER_ONLY' as const,
+                bleedMm: 3 as const,
+                blankCoverBack: false,
+                cropMarks: false,
+            },
             versionNo: 1,
             url: 'https://viewer.example.com/b/demo',
             fontBytes: await readFont(),
@@ -157,7 +163,13 @@ describe('Security Verification — Worker, Schemas & Storage Guards (Offline)',
             renderPrintPdf({
                 ...base,
                 source: { ...base.source, title: 'Sách 🚀' },
-                request: { kind: 'MARKER_SHEET', qrMode: 'COVER_ONLY', bleedMm: 3 },
+                request: {
+                    kind: 'MARKER_SHEET',
+                    qrMode: 'COVER_ONLY',
+                    bleedMm: 3,
+                    blankCoverBack: false,
+                    cropMarks: false,
+                },
             }),
         ).rejects.toMatchObject({ code: 'PRINT_FONT_GLYPH' });
 

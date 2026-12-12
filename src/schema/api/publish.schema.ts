@@ -143,6 +143,16 @@ export const PrintQrPlacementSchema = z.object({
     yMm: z.number().min(0).max(5000),
     sizeMm: z.number().min(30).max(60),
 });
+export const PrintExportFileSchema = z.object({
+    kind: z.enum(['PRINT', 'MARKER_SHEET']),
+    url: HttpUrlSchema,
+    createdAt: IsoDateTimeSchema.nullable().default(null),
+});
+export const PrintSettingsSchema = z.object({
+    blankCoverBack: z.boolean().default(false),
+    cropMarks: z.boolean().default(false),
+    coverQr: PrintQrPlacementSchema.nullable().default(null),
+});
 export const PrintLayoutSchema = z.object({
     coverUrl: HttpUrlSchema.nullable().default(null),
     versionId: IdSchema,
@@ -169,6 +179,8 @@ export const PrintLayoutSchema = z.object({
         }),
     ),
     coverQr: PrintQrPlacementSchema,
+    exports: z.array(PrintExportFileSchema).default([]),
+    lastSettings: PrintSettingsSchema.nullable().default(null),
 });
 export const PrintPdfBodySchema = z.object({
     versionId: IdSchema.optional(),
@@ -178,5 +190,9 @@ export const PrintPdfBodySchema = z.object({
     qrMode: z.enum(['COVER_ONLY', 'ALL_AR_PAGES']).default('COVER_ONLY'),
     /** Trim margin in millimetres. */
     bleedMm: z.number().min(0).max(10).default(0),
+    /** Insert a blank verso page after the cover for duplex (two-sided) printing. */
+    blankCoverBack: z.boolean().default(false),
+    /** Add 4 mm corner crop marks around the trim box for print-shop trimming. */
+    cropMarks: z.boolean().default(false),
 });
 export type PrintPdfBody = z.infer<typeof PrintPdfBodySchema>;

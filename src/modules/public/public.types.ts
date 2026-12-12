@@ -35,6 +35,7 @@ export interface PublicBookRow extends CardBookRow {
     page_count: number | null;
     total_size_bytes: string | null;
     print_pdf_public_id: string | null;
+    latest_print_pdf_url: string | null;
 }
 export interface EventBook {
     version_id: string;

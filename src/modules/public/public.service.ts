@@ -114,7 +114,9 @@ export const publicService = {
             pageCount: b.page_count,
             arPageCount: b.ar_page_count,
             downloadBytes: Number(b.total_size_bytes ?? 0),
-            printPdfUrl: b.print_pdf_public_id ? raw(b.print_pdf_public_id) : null,
+            printPdfUrl:
+                b.latest_print_pdf_url ??
+                (b.print_pdf_public_id ? raw(b.print_pdf_public_id) : null),
         });
     },
 

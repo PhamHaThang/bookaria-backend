@@ -238,14 +238,19 @@ export const MARKER_STICKER_SHEET = {
     widthMm: 210,
     heightMm: 297,
     marginMm: 14,
-    gapMm: 6,
-    contentTopMm: 68,
-    contentBottomMm: 274,
+    gapMm: 7,
+    minCellWidthMm: 56,
+    contentTopMm: 66,
+    contentBottomMm: 276,
     paddingMm: 4,
-    cutMarginMm: 1,
-    labelHeightMm: 11,
-    qr: { xMm: 158, yMm: 14, sizeMm: 34 },
-    qrFrame: { xMm: 157, yMm: 13, widthMm: 36, heightMm: 36 },
+    cutMarginMm: 1.5,
+    labelHeightMm: 12,
+    headerDividerYMm: 62,
+    footerDividerYMm: 279,
+    qrCard: { xMm: 152, yMm: 12, widthMm: 44, heightMm: 47 },
+    qr: { xMm: 157, yMm: 15, sizeMm: 34 },
+    qrFrame: { xMm: 156, yMm: 14, widthMm: 36, heightMm: 36 },
+    scaleBar: { xMm: 14, yMm: 288.5, widthMm: 50 },
 } as const;
 export type MarkerStickerItem = {
     pageId: string;
@@ -272,14 +277,14 @@ export function layoutMarkerStickerSheets<T extends MarkerStickerItem>(markers: 
             throw new RangeError(
                 'Tờ tem hỗ trợ marker có cạnh từ 35 đến 150 mm. Không tự co giãn marker.',
             );
-        const width = Math.max(54, marker.sizeMm + 2 * c.paddingMm);
+        const width = Math.max(c.minCellWidthMm, marker.sizeMm + 2 * c.paddingMm);
         const height = marker.sizeMm + 2 * c.paddingMm + c.labelHeightMm;
-        if (x + width > c.widthMm - c.marginMm) {
+        if (x + width > c.widthMm - c.marginMm + 0.01) {
             x = c.marginMm;
             y += rowHeight + c.gapMm;
             rowHeight = 0;
         }
-        if (!sheets.length || y + height > c.contentBottomMm) {
+        if (!sheets.length || y + height > c.contentBottomMm + 0.01) {
             sheets.push({ items: [] });
             x = c.marginMm;
             y = c.contentTopMm;
