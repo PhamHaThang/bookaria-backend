@@ -5,7 +5,7 @@ import type { Queryable } from '../../db';
 import type { EditableBook } from '../books/books.types';
 import type { NewPage, PageAssetRow, PageRow } from './pages.types';
 
-const PAGE_COLUMNS = `p.id, p.book_id, p.order_index, p.title, p.marker_mode, p.marker_score, p.marker_report, p.marker_mind_public_id, m.number AS marker_number, p.bookaria_marker_transform AS marker_transform, jsonb_array_length(p.scene -> 'objects')::int AS object_count, p.settings, p.revision, p.updated_at, p.image_asset_id, b.page_aspect::float AS page_aspect, a.resource_type AS img_resource_type, a.original_public_id AS img_original_public_id, a.optimized_public_id AS img_optimized_public_id, a.format AS img_format, a.thumbnail_url AS img_thumbnail_url, a.meta AS img_meta`;
+const PAGE_COLUMNS = `p.id, p.book_id, p.order_index, p.title, p.marker_mode, p.marker_score, p.marker_report, p.marker_mind_public_id, m.number AS marker_number, p.bookaria_marker_transform AS marker_transform, (SELECT j.id FROM jobs j WHERE j.type = 'SCORE_MARKER' AND j.ref_type = 'PAGE' AND j.ref_id = p.id AND j.status IN ('QUEUED', 'RUNNING') ORDER BY j.created_at DESC LIMIT 1) AS scoring_job_id, jsonb_array_length(p.scene -> 'objects')::int AS object_count, p.settings, p.revision, p.updated_at, p.image_asset_id, b.page_aspect::float AS page_aspect, a.resource_type AS img_resource_type, a.original_public_id AS img_original_public_id, a.optimized_public_id AS img_optimized_public_id, a.format AS img_format, a.thumbnail_url AS img_thumbnail_url, a.meta AS img_meta`;
 
 const PAGE_JOINS = `FROM pages p JOIN books b ON b.id=p.book_id JOIN assets a ON a.id = p.image_asset_id LEFT JOIN bookaria_markers m ON m.id = p.bookaria_marker_id`;
 

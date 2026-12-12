@@ -12,6 +12,7 @@ export interface PageRow {
     /** Số in trên marker, khi trang dùng marker Bookaria. */
     marker_number: number | null;
     marker_transform: unknown;
+    scoring_job_id?: string | null;
     object_count: number;
     settings: unknown;
     revision: number;

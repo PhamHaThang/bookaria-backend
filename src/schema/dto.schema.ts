@@ -93,6 +93,8 @@ export const PageSummarySchema = z.object({
     markerNumber: z.int().positive().nullable(),
     markerScore: MarkerScoreSchema.nullable(),
     markerWarnings: z.array(MarkerWarningSchema),
+    /** Active SCORE_MARKER job id while custom marker evaluation is queued or running. */
+    scoringJobId: IdSchema.nullable().optional(),
     objectCount: z.int().min(0),
 });
 export type PageSummary = z.infer<typeof PageSummarySchema>;

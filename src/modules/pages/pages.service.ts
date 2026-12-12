@@ -727,6 +727,7 @@ async function toPageSummary(r: PageRow) {
         markerNumber: r.marker_number,
         markerScore: r.marker_score,
         markerWarnings: warningsOf(r),
+        scoringJobId: r.scoring_job_id ?? null,
         objectCount: r.object_count,
     });
 }

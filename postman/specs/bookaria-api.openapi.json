@@ -21112,6 +21112,11 @@
                                                                             ]
                                                                         }
                                                                     },
+                                                                    "scoringJobId": {
+                                                                        "nullable": true,
+                                                                        "type": "string",
+                                                                        "format": "uuid"
+                                                                    },
                                                                     "objectCount": {
                                                                         "type": "integer",
                                                                         "minimum": 0,
@@ -27003,6 +27008,11 @@
                             ]
                         }
                     },
+                    "scoringJobId": {
+                        "nullable": true,
+                        "type": "string",
+                        "format": "uuid"
+                    },
                     "objectCount": {
                         "type": "integer",
                         "minimum": 0,
@@ -27085,6 +27095,11 @@
                                 }
                             ]
                         }
+                    },
+                    "scoringJobId": {
+                        "nullable": true,
+                        "type": "string",
+                        "format": "uuid"
                     },
                     "objectCount": {
                         "type": "integer",
