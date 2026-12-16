@@ -146,6 +146,27 @@ describe('AI generation boundaries', () => {
             answer.ok && answer.output.status === 'needs_clarification' && answer.output.choices,
         ).toEqual(['Thẻ giới thiệu', 'Thẻ hướng dẫn']);
     });
+    it('places live scene objects before conversation history and marks history as non-authoritative', () => {
+        const messages = generationMessages(
+            'Hiện scene đang có gì',
+            {
+                ...context,
+                editor: { variables: [], pages: [], hasMarker: false },
+            },
+            {
+                history: [
+                    { role: 'user', content: 'Hiện scene đang có gì' },
+                    { role: 'assistant', content: 'Scene có Tiêu đề cũ và Rùa.' },
+                ],
+                editor: { variables: [] },
+            },
+        );
+        expect(messages[0]?.content).toContain('TUYỆT ĐỐI KHÔNG chép lại đối tượng');
+        const payload = typeof messages[1]?.content === 'string' ? messages[1].content : '';
+        const keys = Object.keys(JSON.parse(payload));
+        expect(keys.indexOf('objects')).toBeGreaterThan(-1);
+        expect(keys.indexOf('history')).toBeGreaterThan(keys.indexOf('objects'));
+    });
     it('generates server IDs, fixed retrigger and preserves media/wait sequence', () => {
         const text = candidate([
             { type: 'setVisible', objectId: 'card', value: true },
