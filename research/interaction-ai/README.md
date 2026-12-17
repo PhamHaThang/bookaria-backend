@@ -16,11 +16,16 @@ Tập mới đạt 11/12 luồng đúng hành vi, 9/9 ca hỏi lại và 3/3 ca 
 
 ## Chạy benchmark
 
-Studio dùng prompt `bookaria-editor-v11` cho trợ lý biên tập. Tác giả có thể tạo, nhân bản, cập nhật, xóa đối tượng trên trang và tạo, sửa hoặc xóa luồng trong một đề xuất. Tài nguyên dùng để thêm hoặc đổi phải thuộc danh sách có quyền sử dụng. Các thao tác xóa có bước xác nhận và được kiểm tra tham chiếu trước khi áp dụng. Mỗi lần áp dụng nằm trong lịch sử Undo/Redo chung của Studio; chat hiển thị trạng thái theo bản nháp hiện tại và hỗ trợ câu hỏi hướng dẫn bằng phản hồi answer. Quy trình tham khảo cách chọn tài nguyên và xác nhận các thao tác xóa trong [ReactVision Editor](https://aiindigo.com/tutorials/getting-started-with-reactvision-studio-rapid-prototyping-to-production-ready-co) và hướng dẫn [hỗ trợ sửa sai của Microsoft HAX](https://www.microsoft.com/en-us/haxtoolkit/guideline/support-efficient-correction/).
+Studio dùng prompt `bookaria-editor-v13` cho trợ lý biên tập. Tác giả có thể tạo, nhân bản, cập nhật, xóa đối tượng trên trang và tạo, sửa hoặc xóa luồng trong một đề xuất. Tài nguyên dùng để thêm hoặc đổi phải thuộc danh sách có quyền sử dụng. Các thao tác xóa có bước xác nhận và được kiểm tra tham chiếu trước khi áp dụng. Mỗi lần áp dụng nằm trong lịch sử Undo/Redo chung của Studio; chat hiển thị trạng thái theo bản nháp hiện tại và hỗ trợ câu hỏi hướng dẫn bằng phản hồi answer. Quy trình tham khảo cách chọn tài nguyên và xác nhận các thao tác xóa trong [ReactVision Editor](https://aiindigo.com/tutorials/getting-started-with-reactvision-studio-rapid-prototyping-to-production-ready-co) và hướng dẫn [hỗ trợ sửa sai của Microsoft HAX](https://www.microsoft.com/en-us/haxtoolkit/guideline/support-efficient-correction/).
 
 Bộ benchmark dưới đây đo phiên bản sinh một luồng tương tác. Để đánh giá trợ lý biên tập, cần thêm tác vụ có đáp án cho cả trạng thái ban đầu và hành vi, kèm trường hợp chọn sai phạm vi, đối tượng đang khóa và hoàn tác.
 
 Kiểm tra nhanh prompt Studio v11 qua endpoint tự host đạt 7/7 ca tổng hợp ngay lượt đầu. Các ca gồm tạo chữ, đổi màu, sửa bước chờ trong phạm vi luồng hoặc khi gọi đúng tên luồng, tạo luồng mới, giải thích luồng và hỏi lại khi thiếu đối tượng kích hoạt. [Kết quả kiểm tra Studio](./editor-selfhost-v11-20261117-142710714.jsonl).
+
+Kiểm tra lại với prompt Studio v13 (17/12/2026, cùng mô hình và endpoint):
+- Bộ nội bộ [editor-cases.ts](./editor-cases.ts), 16 ca, chạy 3 lượt: 47/48, cả 47 ca đạt ngay lượt đầu; ca trượt duy nhất là câu đố rẽ nhánh (`ed-branched-quiz-variables-navigate`, lượt 1). Dữ liệu: `editor-v13-run{1,2,3}-*.jsonl`. Bộ này có thể đã dùng khi chỉnh prompt nên không phải tập độc lập.
+- Tập độc lập [editor-heldout-cases.ts](./editor-heldout-cases.ts), 14 ca, bối cảnh sách đại dương, đáp án viết trước khi chạy, không chỉnh prompt sau đó, chạy một lần (`--suite=editor-heldout`): 14/14, 13 ca đạt ngay lượt đầu (`ho-branching-quiz` cần một lượt sửa). Dữ liệu: `editor-v13-heldout-20261217-224717.jsonl`, mã băm tệp ca trong dòng manifest. Lưu ý: sau khi chạy, Biome chỉ xuống dòng lại hai câu thông báo lỗi trong `assertPlan` (không đổi đáp án hay logic), nên mã băm trong manifest (`e721c805…`) là của tệp trước khi định dạng, còn tệp hiện tại có mã băm `6ae95e2b…`. Với 14 ca, cận dưới khoảng tin cậy 95% (Wilson) của 14/14 chỉ khoảng 78%.
+- Hạn chế: ca do trợ lý hỗ trợ soạn, chưa được tác giả hoặc giảng viên rà soát; mỗi loại phức tạp chỉ có 1 ca; chưa có nghiên cứu người dùng.
 
 Cần ba repo backend/studio/viewer là các thư mục anh em như workspace hiện tại. Bộ chấm dùng `InteractionRunner` thật từ Viewer, clock ảo và executor ghi hiệu ứng. Không kiểm chứng render 3D, phát audio thật hoặc camera; phần đó cần chạy thử trình duyệt/thiết bị riêng.
 
@@ -33,6 +38,10 @@ pnpm ai:benchmark --run --split=dev --limit=3 --out=research/interaction-ai/pilo
 
 # Sau pilot và duyệt/khóa corpus, chạy dev hoặc test; tên output phải chưa tồn tại
 pnpm ai:benchmark --run --split=test --repeats=3 --out=research/interaction-ai/test-run.jsonl
+
+# Trợ lý biên tập (prompt v13): bộ nội bộ 16 ca, và tập độc lập 14 ca (chạy một lần, không chỉnh prompt sau đó)
+pnpm ai:benchmark --run --suite=editor --out=research/interaction-ai/editor-run.jsonl
+pnpm ai:benchmark --run --suite=editor-heldout --out=research/interaction-ai/editor-heldout-run.jsonl
 
 # Kiểm tra trên các tình huống và hai trang mới sau khi chốt prompt
 pnpm ai:benchmark --run --split=challenge --out=research/interaction-ai/challenge-run.jsonl
@@ -60,11 +69,32 @@ Khi CI chỉ checkout backend, các test schema/corpus/A-B-C vẫn chạy; hai t
 
 Tổng hợp ít nhất các cột sau theo A/B/C và theo nhóm: số tác vụ, tỷ lệ cấu trúc/khả năng hợp lệ, tỷ lệ **đề xuất thực thi đúng**, tỷ lệ trả lời đúng trạng thái trên tác vụ thiếu thông tin/ngoài phạm vi, latency, số lượt gọi, input/output token. Không gộp từ chối đúng vào tỷ lệ sinh thành công.
 
-| Cấu hình | Đề xuất đúng hành vi | Xử lý thiếu thông tin/ngoài phạm vi | Độ trễ | Token/chi phí |
+| Cấu hình | Đề xuất đúng hành vi (60 ca) | Xử lý thiếu thông tin/ngoài phạm vi (30 ca) | Độ trễ mỗi ca (trung vị / p95) | Lượt gọi, token vào + ra (90 ca) |
 |---|---|---|---|---|
-| A | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| B | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
-| C | Chưa đo | Chưa đo | Chưa đo | Chưa đo |
+| A (prompt v2) | 33/60 | 30/30 | 4,9 s / 6,9 s | 90 lượt; 209.555 |
+| B (prompt v2) | 49/60 | 30/30 | 5,1 s / 12,3 s | 115 lượt; 268.623 |
+| C (prompt v2) | 58/60 | 30/30 | 5,1 s / 11,9 s | 115 lượt; 271.944 |
+| A = B = C (prompt v3) | 59/60 | 30/30 | 4,8 s / 6,7 s | 90 lượt; 225.600 |
+
+Nguồn: `test-selfhost-20261117-135619137.jsonl` (v2) và `retest-selfhost-v3-20261117-141711175.jsonl` (v3), 90 ca test, 1 lần lặp, tính lại từ dữ liệu gốc. Độ trễ là tổng các lượt gọi của từng ca. Cột xử lý thiếu thông tin/ngoài phạm vi chỉ chấm theo nhãn trạng thái, chưa kiểm nội dung câu hỏi. Chi phí USD chưa tính.
+
+**Đọc bảng thận trọng:** cả 25 lỗi lượt đầu của v2 là cùng một trường `$schema` thừa, nên khoảng cách A→C chủ yếu là lỗi định dạng. Prompt v3 được chỉnh sau khi xem kết quả trên chính 90 ca này, nên 59/60 không phải kết quả độc lập; chênh so với v2·C chỉ 1 ca. Ba paraphrase cùng nhóm không độc lập: khoảng tin cậy bootstrap theo nhóm kịch bản (20 nhóm) cho v2 là A 55,0% [41,7–68,3], B 81,7% [75,0–88,3], C 96,7% [91,7–100], v3 98,3% [95,0–100].
+
+### Kết quả theo phiên bản prompt và tập dữ liệu
+
+Bảng này **không** so sánh các dòng với nhau: mỗi dòng khác prompt hoặc bộ ca. Cột "Đã dùng chỉnh prompt?" cho biết tập có bị nhìn thấy khi chỉnh hay không.
+
+| Prompt | Tập | Kết quả | Đã dùng chỉnh prompt? | Nguồn |
+|---|---|---|---|---|
+| Sinh luồng v2 | test 90 ca (C) | 58/60 sinh luồng; 30/30 nhãn | Chưa (lượt đo gốc) | `test-selfhost-20261117-135619137.jsonl` |
+| Sinh luồng v3 | test 90 ca | 59/60 sinh luồng; 30/30 nhãn | **Có**, v3 chỉnh sau khi phân tích v2 trên tập này | `retest-selfhost-v3-20261117-141711175.jsonl` |
+| Sinh luồng v3 | dev 30 ca | 26/27 sinh luồng; 3/3 hỏi lại | Có | `dev-selfhost-v3-20261117-141413421.jsonl` |
+| Sinh luồng v3 | challenge 24 ca (8 nhóm) | 11/12 sinh luồng; 9/9 hỏi lại; 3/3 ngoài phạm vi | Không, tạo sau khi chốt prompt | `challenge-selfhost-v3-20261117-141711175.jsonl` |
+| Biên tập v11 | 7 ca kiểm tra nhanh | 7/7 | Không rõ | `editor-selfhost-v11-20261117-142710714.jsonl` |
+| Biên tập v13 | `editor-cases.ts` 16 ca × 3 lượt | 47/48 (47 đạt ngay lượt đầu) | Có thể | `editor-v13-run{1,2,3}-20261217-224058.jsonl` |
+| Biên tập v13 | `editor-heldout-cases.ts` 14 ca, 1 lượt | 14/14 (13 đạt ngay lượt đầu) | Không, viết trước khi chạy | `editor-v13-heldout-20261217-224717.jsonl` |
+
+Ca sai còn lại: dev `dev-absolute-move-3` (hỏi lại thay vì đề xuất), challenge `challenge-observatory-orient-then-narrate-3` (`easeInOut` thay vì `linear`), test `test-scale-with-audio-3` (mô hình hỏi lại vì câu lệnh không nêu đối tượng được chạm, có thể do nhãn đáp án), biên tập `ed-branched-quiz-variables-navigate` (lượt 1 của bộ nội bộ) và `ho-branching-quiz` (cần một lượt sửa). Prompt sinh luồng trước v2 và các bản biên tập khác v11, v13 không có dữ liệu trong repo nên không ghi số.
 
 Token chưa có số đo phải là null, không ghi 0. Tính ước lượng USD từ số token và đơn giá đúng ngày/model; nếu bỏ qua cached-input discount thì ghi rõ là ước lượng theo giá không cache, không gọi là hóa đơn thực tế. Đối chiếu usage trên OpenAI khi báo tổng tiền. Chi phí triển khai từng cấu hình tính lượt đầu + lượt bổ sung của chính cấu hình; hóa đơn thực nghiệm chỉ tính lượt đầu một lần, không cộng lặp ba cấu hình.
 

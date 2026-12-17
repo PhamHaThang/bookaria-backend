@@ -4,6 +4,7 @@ import { compareCase } from '../../../../research/interaction-ai/benchmark';
 import { cases } from '../../../../research/interaction-ai/cases';
 import { challengeCases } from '../../../../research/interaction-ai/challenge-cases';
 import { editorCases } from '../../../../research/interaction-ai/editor-cases';
+import { editorHeldoutCases } from '../../../../research/interaction-ai/editor-heldout-cases';
 import { evaluateBehavior } from '../../../../research/interaction-ai/evaluate.mjs';
 import { validateCandidate } from '../generation';
 
@@ -152,6 +153,19 @@ describe('benchmark infrastructure (synthetic self-check, not model results)', (
             if (check.output.status === 'edit_plan') {
                 item.assertPlan?.(check.output.plan, item.context);
             }
+        }
+    });
+
+    it('validates the held-out editor cases with unique ids and no overlap with the dev set', () => {
+        expect(editorHeldoutCases.length).toBeGreaterThanOrEqual(14);
+        const ids = editorHeldoutCases.map((item) => item.id);
+        expect(new Set(ids).size).toBe(ids.length);
+        for (const id of ids) expect(editorCases.map((item) => item.id)).not.toContain(id);
+        for (const item of editorHeldoutCases) {
+            const expectedStatus = item.fixture.status;
+            expect(['edit_plan', 'answer', 'needs_clarification', 'unsupported']).toContain(
+                expectedStatus,
+            );
         }
     });
 });

@@ -79,7 +79,7 @@ Xem [quy trình thực nghiệm](../research/interaction-ai/README.md). Kiểm t
 - TypeScript backend và production build Studio thành công; contract được đồng bộ.
 - 42 test backend AI và 3 test Studio về áp dụng/cập nhật/hoàn tác thành công.
 - 9 kịch bản trình duyệt thành công qua các lượt kiểm tra: hỏi lại, chỉnh luồng đã áp dụng, hoàn tác, preview, stale context, lỗi/thử lại, hủy, mobile/Escape, chọn tham chiếu và giữ nội dung theo trang (một số kịch bản kiểm tra nhiều hành vi).
-- Các lượt AI trong kiểm thử dùng phản hồi mô phỏng. Chưa đo chất lượng hội thoại với OpenAI thật hoặc người dùng.
+- Các lượt AI trong kiểm thử dùng phản hồi mô phỏng. Chưa đo chất lượng hội thoại với người dùng. Kết quả đo với mô hình thật qua endpoint tự host (prompt biên tập v13: 14/14 ca độc lập, 47/48 bộ nội bộ) nằm ở `research/interaction-ai/README.md`.
 
 ### Kiểm tra bản biên tập thử nghiệm
 

@@ -14,6 +14,7 @@ import { completeInteraction } from '../../src/modules/interaction-ai/provider';
 import { type BenchmarkCase, cases } from './cases';
 import { challengeCases } from './challenge-cases';
 import { editorCases } from './editor-cases';
+import { editorHeldoutCases } from './editor-heldout-cases';
 import { evaluateBehavior } from './evaluate.mjs';
 
 export async function compareCase(testCase: BenchmarkCase, complete: Complete) {
@@ -71,14 +72,19 @@ export async function compareCase(testCase: BenchmarkCase, complete: Complete) {
 
 const hash = (text: string | Buffer) => createHash('sha256').update(text).digest('hex');
 
-async function runEditorSuite(args: string[], limit: number) {
-    const selected = editorCases.slice(0, limit);
+async function runEditorSuite(args: string[], limit: number, suiteName = 'editor') {
+    const selected = (suiteName === 'editor-heldout' ? editorHeldoutCases : editorCases).slice(
+        0,
+        limit,
+    );
+    const caseFile = suiteName === 'editor-heldout' ? 'editor-heldout-cases.ts' : 'editor-cases.ts';
+    const caseSha256 = hash(await readFile(new URL(caseFile, import.meta.url)));
     if (!args.includes('--run')) {
         console.log(
             JSON.stringify(
                 {
                     mode: 'dry-run',
-                    suite: 'editor',
+                    suite: suiteName,
                     promptVersion: 'bookaria-editor-v13',
                     selected: selected.length,
                     maximumProviderCalls: selected.length * 2,
@@ -99,7 +105,7 @@ async function runEditorSuite(args: string[], limit: number) {
         );
     await writeFile(
         output,
-        `${JSON.stringify({ type: 'manifest', suite: 'editor', model: env.AI_MODEL, endpoint: new URL(env.AI_BASE_URL).origin, promptVersion: 'bookaria-editor-v13', checks: selected.length, startedAt: new Date().toISOString() })}\n`,
+        `${JSON.stringify({ type: 'manifest', suite: suiteName, caseFile, caseSha256, model: env.AI_MODEL, endpoint: new URL(env.AI_BASE_URL).origin, promptVersion: 'bookaria-editor-v13', checks: selected.length, startedAt: new Date().toISOString() })}\n`,
         { flag: 'wx' },
     );
     let passed = 0;
@@ -199,7 +205,7 @@ export async function main(args: string[]) {
     const split = args.find((arg) => arg.startsWith('--split='))?.split('=')[1] ?? 'dev';
     const repeats = Number(args.find((arg) => arg.startsWith('--repeats='))?.split('=')[1] ?? '1');
     const limit = Number(args.find((arg) => arg.startsWith('--limit='))?.split('=')[1] ?? '120');
-    if (suite === 'editor') return runEditorSuite(args, limit);
+    if (suite === 'editor' || suite === 'editor-heldout') return runEditorSuite(args, limit, suite);
     if (
         !['dev', 'test', 'challenge'].includes(split) ||
         !Number.isInteger(repeats) ||
