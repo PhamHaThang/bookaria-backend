@@ -165,6 +165,26 @@ export async function cancelModel(remoteId: string) {
     );
 }
 
+const MODEL_GENERATION_STAGES: Record<string, number> = {
+    'moderation.decode_input': 6,
+    'moderation.worker_init': 8,
+    'moderation.nsfw_inference': 10,
+    moderation: 15,
+    'texture_moderation.decode_input': 15,
+    'texture_moderation.worker_init': 15,
+    'texture_moderation.nsfw_inference': 15,
+    texture_moderation: 15,
+    'generate3d.decode_input': 16,
+    'generate3d.worker_init': 18,
+    'generate3d.preprocess': 20,
+    'generate3d.shape_generation': 35,
+    'generate3d.mesh_cleanup': 55,
+    'generate3d.loading_texture_pipeline': 60,
+    'generate3d.texture_generation': 65,
+    'generate3d.texture_completed': 80,
+    'generate3d.glb_export': 85,
+};
+
 export async function generateModel(
     image: Buffer,
     signal: AbortSignal,
@@ -189,15 +209,11 @@ export async function generateModel(
         remoteId = id.parse(submitted.id);
         await accepted(remoteId);
         const stream = new ModelStream();
-        const stages: Record<string, number> = {
-            moderation: 15,
-            'generate3d.preprocess': 20,
-            'generate3d.shape_generation': 35,
-            'generate3d.mesh_cleanup': 55,
-            'generate3d.loading_texture_pipeline': 60,
-            'generate3d.texture_generation': 65,
-            'generate3d.texture_completed': 80,
-            'generate3d.glb_export': 85,
+        let lastProgress = 5;
+        const reportProgress = async (next: number | undefined) => {
+            if (next === undefined || next <= lastProgress) return;
+            lastProgress = next;
+            await progress(next);
         };
         let consecutivePollFailures = 0;
         for (;;) {
@@ -226,9 +242,11 @@ export async function generateModel(
             for (const entry of entries) {
                 stream.add(entry.output);
                 const event = z.record(z.string(), z.unknown()).parse(entry.output);
-                if (event.type === 'progress') await progress(stages[String(event.stage)] ?? 5);
-                if (event.type === 'result' && event.action === 'pipeline') await progress(15);
-                if (event.type === 'file_meta') await progress(90);
+                if (event.type === 'progress')
+                    await reportProgress(MODEL_GENERATION_STAGES[String(event.stage)]);
+                if (event.type === 'result' && event.action === 'pipeline')
+                    await reportProgress(15);
+                if (event.type === 'file_meta') await reportProgress(90);
             }
             if (state.status === 'COMPLETED' && entries.length === 0) return stream.finish();
             await delay(2000, undefined, { signal: deadline });

@@ -115,6 +115,47 @@ describe('Hunyuan streamed model boundary', () => {
         });
         expect(request).toHaveBeenCalledTimes(3);
     });
+    it('reports strictly monotonic progress without regressing on sub-stages or unknown events', async () => {
+        const { bytes, events } = fixture();
+        const streamEvents = [
+            { type: 'progress', stage: 'moderation.worker_init' },
+            { type: 'progress', stage: 'moderation.nsfw_inference' },
+            ...events.filter((event) => event.type === 'result'),
+            { type: 'progress', stage: 'texture_moderation.decode_input' },
+            { type: 'progress', stage: 'unknown_future_stage' },
+            { type: 'progress', stage: 'generate3d.decode_input' },
+            { type: 'progress', stage: 'generate3d.worker_init' },
+            { type: 'progress', stage: 'generate3d.preprocess' },
+            { type: 'progress', stage: 'generate3d.preprocess' },
+            { type: 'progress', stage: 'generate3d.shape_generation' },
+            { type: 'progress', stage: 'generate3d.mesh_cleanup' },
+            { type: 'progress', stage: 'generate3d.loading_texture_pipeline' },
+            { type: 'progress', stage: 'generate3d.texture_generation' },
+            { type: 'progress', stage: 'generate3d.texture_completed' },
+            { type: 'progress', stage: 'generate3d.glb_export' },
+            ...events.filter((event) => event.type !== 'result'),
+        ];
+        const request = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockResolvedValueOnce({
+                status: 'COMPLETED',
+                stream: streamEvents.map((output) => ({ output })),
+            })
+            .mockResolvedValueOnce({ status: 'COMPLETED', stream: [] });
+        const reported: number[] = [];
+        const result = await generateModel(
+            Buffer.from('image'),
+            new AbortController().signal,
+            vi.fn(),
+            async (percent) => {
+                reported.push(percent);
+            },
+            request,
+        );
+        expect(result).toEqual(bytes);
+        expect(reported).toEqual([8, 10, 15, 16, 18, 20, 35, 55, 60, 65, 80, 85, 90]);
+    });
     it('retries transient stream poll errors without resubmitting the paid run request', async () => {
         const { bytes, events } = fixture();
         const request = vi
