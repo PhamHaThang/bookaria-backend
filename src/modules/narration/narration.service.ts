@@ -1,12 +1,13 @@
 import { setTimeout as sleep } from 'node:timers/promises';
 import { env, logger } from '../../config';
+import { moderateText } from '../../lib/text-moderation';
 import {
     isNarrationMp3,
     NARRATION_MAX_BYTES,
     type NarrationBody,
     NarrationVoicesSchema,
 } from '../../schema/api/narration.schema';
-import { AppError } from '../../utils';
+import { AppError, fieldError } from '../../utils';
 
 const VOICES_MAX_TIMEOUT_MS = 45_000;
 const WARMUP_MAX_TIMEOUT_MS = 60_000;
@@ -240,6 +241,9 @@ export async function narrationVoices(
 }
 
 export async function generateNarration(userId: string, body: NarrationBody, signal: AbortSignal) {
+    // Check text safety before acquiring the single-concurrency TTS slot.
+    const moderation = await moderateText(body.text, signal);
+    if (!moderation.ok) throw fieldError('text', moderation.message);
     if (activeUsers.size)
         throw new AppError('RATE_LIMITED', 'Dịch vụ đang tạo lời đọc khác. Hãy thử lại sau.', {
             retryAfterSeconds: 10,
@@ -252,7 +256,10 @@ export async function generateNarration(userId: string, body: NarrationBody, sig
         AbortSignal.timeout(env.ZEROTTS_TIMEOUT_MS),
     ]);
     try {
-        const response = await requestTts('/speech', combined, body);
+        const response = await requestTts('/speech', combined, {
+            ...body,
+            text: moderation.sanitized,
+        });
         if (response.headers.get('content-type')?.split(';')[0]?.trim() !== 'audio/mpeg')
             throw new Error('Expected MP3');
         const bytes = await readBytes(response, NARRATION_MAX_BYTES);

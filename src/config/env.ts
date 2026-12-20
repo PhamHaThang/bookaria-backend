@@ -56,6 +56,26 @@ const envSchema = z
                 );
             }, 'AI_BASE_URL cần HTTPS hoặc HTTP localhost.'),
         AI_API_KEY: z.string().default(''),
+        MODERATION_API_KEY: z.string().trim().default(''),
+        MODERATION_BASE_URL: z
+            .string()
+            .trim()
+            .default('')
+            .transform((value) => value || 'https://api.openai.com/v1')
+            .pipe(
+                z.url().refine((value) => {
+                    const url = new URL(value);
+                    return (
+                        !url.username &&
+                        !url.password &&
+                        !url.search &&
+                        !url.hash &&
+                        (url.protocol === 'https:' ||
+                            (url.protocol === 'http:' &&
+                                ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+                    );
+                }, 'MODERATION_BASE_URL cần HTTPS hoặc HTTP localhost.'),
+            ),
         RUNPOD_MODEL_API_KEY: z.string().trim().default(''),
         RUNPOD_MODEL_ENDPOINT_ID: z
             .string()
