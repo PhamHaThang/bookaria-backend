@@ -146,6 +146,14 @@ async function runEditorSuite(args: string[], limit: number, suiteName = 'editor
                     reason = error instanceof Error ? error.message : 'assertion failed';
                 }
             }
+            if (ok && item.assertOutput) {
+                try {
+                    item.assertOutput(response.output as Record<string, unknown>, item.context);
+                } catch (error) {
+                    ok = false;
+                    reason = error instanceof Error ? error.message : 'output assertion failed';
+                }
+            }
             if (ok) {
                 passed++;
                 categoryStats.passed++;
