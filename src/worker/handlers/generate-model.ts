@@ -77,7 +77,7 @@ export function createGenerateModelHandler(
                         await cancelModel(job.payload.runpodId);
                     throw new JobError(
                         'MODEL_GENERATION_INTERRUPTED',
-                        'Tác vụ trước đã bị gián đoạn. Không tự gửi lại để tránh tính phí hai lần.',
+                        'Tác vụ trước đã bị gián đoạn trong quá trình xử lý. Hãy tạo tác vụ mới nếu bạn vẫn cần mô hình này.',
                     );
                 }
                 await ctx.setProgress(5);
@@ -131,7 +131,7 @@ export function createGenerateModelHandler(
             );
             throw new JobError(
                 'MODEL_GENERATION_FAILED',
-                'Không hoàn tất được tác vụ tạo 3D. Không tự gửi lại yêu cầu RunPod.',
+                'Không thể hoàn tất tác vụ tạo mô hình 3D từ ảnh này. Vui lòng thử lại sau.',
             );
         }
     };

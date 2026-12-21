@@ -16,7 +16,39 @@ const metaSchema = z.object({
 });
 
 const invalid = () =>
-    new JobError('INVALID_MODEL', 'Dịch vụ trả về mô hình không đầy đủ hoặc không hợp lệ.');
+    new JobError('INVALID_MODEL', 'Dịch vụ trả về mô hình 3D không đầy đủ hoặc không hợp lệ.');
+
+const WORKER_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
+    [
+        /nsfw|not.safe|unsafe|inappropriate/i,
+        'Ảnh không qua bước kiểm tra nội dung an toàn. Hãy chọn ảnh khác.',
+    ],
+    [
+        /fully transparent|alpha channel/i,
+        'Ảnh đầu vào bị trong suốt hoàn toàn nên không tách được chủ thể. Hãy chọn ảnh có vật thể rõ nét.',
+    ],
+    [
+        /empty mesh|no surface found|shape generation/i,
+        'Không dựng được khối 3D từ ảnh này. Hãy chọn ảnh có một chủ thể rõ nét, tách bạch khỏi nền.',
+    ],
+    [
+        /texture/i,
+        'Không tạo được màu sắc và chất liệu 3D từ ảnh này. Hãy thử ảnh rõ sáng và ít bóng gắt hơn.',
+    ],
+    [
+        /invalid image|corrupted|decode|unsupported image|exceeds/i,
+        'Ảnh đầu vào không đọc được hoặc vượt giới hạn xử lý. Hãy dùng ảnh JPG hoặc PNG hợp lệ.',
+    ],
+];
+
+/** Map raw 3D worker failures to safe, actionable Vietnamese messages without exposing internals. */
+export function classifyModelWorkerError(raw: unknown): string {
+    const text = String(raw ?? '');
+    for (const [pattern, message] of WORKER_ERROR_PATTERNS) {
+        if (pattern.test(text)) return message;
+    }
+    return 'Dịch vụ không tạo được mô hình từ ảnh này. Hãy kiểm tra ảnh đầu vào và thử lại sau.';
+}
 
 /** The worker streams binary chunks; verify the complete file before it enters the library. */
 export class ModelStream {
@@ -29,12 +61,7 @@ export class ModelStream {
     add(input: unknown) {
         const event = z.record(z.string(), z.unknown()).parse(input);
         if (event.type === 'error' || event.error) {
-            throw new JobError(
-                'MODEL_GENERATION_FAILED',
-                /nsfw|not.safe|unsafe|inappropriate/i.test(String(event.error))
-                    ? 'Ảnh không qua bước kiểm tra nội dung. Hãy chọn ảnh khác.'
-                    : 'Dịch vụ không tạo được mô hình. Hãy kiểm tra ảnh đầu vào và worker RunPod.',
-            );
+            throw new JobError('MODEL_GENERATION_FAILED', classifyModelWorkerError(event.error));
         }
         if (event.type === 'result' && event.action === 'pipeline') {
             const verdict = z.object({ ok: z.literal(true), is_nsfw: z.literal(false) });
@@ -136,7 +163,9 @@ export async function runpodRequest(
         await response.body?.cancel();
         throw new JobError(
             'MODEL_PROVIDER_ERROR',
-            `Không kết nối được dịch vụ tạo 3D (HTTP ${response.status}).`,
+            response.status === 429 || response.status >= 500
+                ? `Dịch vụ tạo mô hình 3D đang bận hoặc tạm thời không phản hồi (HTTP ${response.status}). Vui lòng thử lại sau ít phút.`
+                : `Không kết nối được dịch vụ tạo mô hình 3D (HTTP ${response.status}).`,
         );
     }
     const reader = response.body?.getReader();
@@ -230,10 +259,16 @@ export async function generateModel(
                 state.error ||
                 ['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(String(state.status))
             ) {
-                throw new JobError(
-                    'MODEL_GENERATION_FAILED',
-                    'Tạo 3D không thành công hoặc đã quá thời gian chờ. Hãy kiểm tra worker RunPod.',
-                );
+                const status = String(state.status);
+                const message =
+                    status === 'TIMED_OUT'
+                        ? 'Quá trình tạo mô hình 3D đã vượt quá thời gian xử lý. Hãy thử lại với ảnh đơn giản, ít chi tiết phức tạp hơn.'
+                        : status === 'CANCELLED'
+                          ? 'Tác vụ tạo mô hình 3D đã bị hủy trước khi hoàn tất.'
+                          : state.error
+                            ? classifyModelWorkerError(state.error)
+                            : 'Dịch vụ tạo 3D không thể xử lý ảnh này. Hãy kiểm tra ảnh đầu vào và thử lại sau.';
+                throw new JobError('MODEL_GENERATION_FAILED', message);
             }
             const entries = z
                 .array(z.object({ output: z.unknown() }))
@@ -257,8 +292,8 @@ export async function generateModel(
         throw new JobError(
             'MODEL_GENERATION_INTERRUPTED',
             remoteId
-                ? 'Quá trình tạo 3D bị gián đoạn. Không tự động gửi lại để tránh tính phí hai lần.'
-                : 'Chưa xác nhận được tác vụ từ RunPod. Kiểm tra RunPod trước khi tạo lại để tránh tính phí hai lần.',
+                ? 'Quá trình tạo mô hình 3D bị gián đoạn trước khi hoàn tất. Vui lòng thử tạo lại sau ít phút.'
+                : 'Không gửi được yêu cầu tới dịch vụ tạo mô hình 3D. Vui lòng thử lại sau ít phút.',
         );
     }
 }

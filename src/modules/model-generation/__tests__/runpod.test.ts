@@ -73,11 +73,23 @@ describe('Hunyuan streamed model boundary', () => {
         stream.add(fixture().events[0]);
         expect(() => stream.add({ type: 'file_chunk', index: 0, data: '!!!!' })).toThrow();
         expect(() => stream.add({ type: 'error', error: 'secret worker stack trace' })).toThrow(
-            'Dịch vụ không tạo được mô hình',
+            'Dịch vụ không tạo được mô hình từ ảnh này',
         );
         expect(() => stream.add({ type: 'error', error: 'NSFW detected' })).toThrow(
-            'Ảnh không qua bước kiểm tra',
+            'Ảnh không qua bước kiểm tra nội dung an toàn',
         );
+        expect(() =>
+            stream.add({ type: 'error', error: 'Image alpha channel is fully transparent.' }),
+        ).toThrow('trong suốt hoàn toàn');
+        expect(() =>
+            stream.add({ type: 'error', error: 'Hunyuan3D shape generation returned empty mesh.' }),
+        ).toThrow('Không dựng được khối 3D');
+        expect(() =>
+            stream.add({ type: 'error', error: 'Texture pipeline returned no data.' }),
+        ).toThrow('Không tạo được màu sắc và chất liệu 3D');
+        expect(() =>
+            stream.add({ type: 'error', error: 'Invalid image format or corrupted image' }),
+        ).toThrow('Ảnh đầu vào không đọc được');
     });
     it('rejects output from a worker that did not confirm moderation', () => {
         const stream = new ModelStream();
@@ -177,7 +189,7 @@ describe('Hunyuan streamed model boundary', () => {
         expect(result).toEqual(bytes);
         expect(request).toHaveBeenCalledTimes(4);
     });
-    it('never resubmits when the paid request response is lost', async () => {
+    it('never resubmits when the paid request response is lost and omits provider names', async () => {
         const request = vi.fn().mockRejectedValue(new Error('connection lost'));
         await expect(
             generateModel(
@@ -187,8 +199,51 @@ describe('Hunyuan streamed model boundary', () => {
                 vi.fn(),
                 request,
             ),
-        ).rejects.toMatchObject({ code: 'MODEL_GENERATION_INTERRUPTED', retry: false });
+        ).rejects.toSatisfy(
+            (err: { code: string; retry: boolean; message: string }) =>
+                err.code === 'MODEL_GENERATION_INTERRUPTED' &&
+                err.retry === false &&
+                !/runpod|tính phí/i.test(err.message),
+        );
         expect(request).toHaveBeenCalledTimes(1);
+
+        const timedOut = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockResolvedValueOnce({ status: 'TIMED_OUT' });
+        await expect(
+            generateModel(
+                Buffer.from('image'),
+                new AbortController().signal,
+                vi.fn(),
+                vi.fn(),
+                timedOut,
+            ),
+        ).rejects.toSatisfy(
+            (err: { code: string; message: string }) =>
+                err.code === 'MODEL_GENERATION_FAILED' &&
+                err.message.includes('vượt quá thời gian xử lý') &&
+                !/runpod/i.test(err.message),
+        );
+
+        const cancelled = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockResolvedValueOnce({ status: 'CANCELLED' });
+        await expect(
+            generateModel(
+                Buffer.from('image'),
+                new AbortController().signal,
+                vi.fn(),
+                vi.fn(),
+                cancelled,
+            ),
+        ).rejects.toSatisfy(
+            (err: { code: string; message: string }) =>
+                err.code === 'MODEL_GENERATION_FAILED' &&
+                err.message.includes('đã bị hủy') &&
+                !/runpod/i.test(err.message),
+        );
     });
     it('allows only bounded JPEG/PNG input uploads', () => {
         const input = {
