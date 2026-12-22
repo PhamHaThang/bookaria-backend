@@ -43,11 +43,37 @@ const WORKER_ERROR_PATTERNS: ReadonlyArray<readonly [RegExp, string]> = [
 
 /** Map raw 3D worker failures to safe, actionable Vietnamese messages without exposing internals. */
 export function classifyModelWorkerError(raw: unknown): string {
-    const text = String(raw ?? '');
+    let text = '';
+    if (typeof raw === 'string') text = raw;
+    else if (raw && typeof raw === 'object') {
+        try {
+            text = JSON.stringify(raw);
+        } catch {
+            text = String(raw);
+        }
+    } else text = String(raw ?? '');
+
     for (const [pattern, message] of WORKER_ERROR_PATTERNS) {
         if (pattern.test(text)) return message;
     }
     return 'Dịch vụ không tạo được mô hình từ ảnh này. Hãy kiểm tra ảnh đầu vào và thử lại sau.';
+}
+
+function readOutputError(output: unknown): unknown {
+    if (!output) return undefined;
+    if (Array.isArray(output)) {
+        for (const item of output) {
+            const found = readOutputError(item);
+            if (found !== undefined) return found;
+        }
+        return undefined;
+    }
+    if (typeof output === 'object') {
+        const record = output as Record<string, unknown>;
+        if (record.error) return record.error;
+        if (record.type === 'error') return record;
+    }
+    return undefined;
 }
 
 /** The worker streams binary chunks; verify the complete file before it enters the library. */
@@ -255,35 +281,48 @@ export async function generateModel(
                 await delay(2000, undefined, { signal: deadline });
                 continue;
             }
+            const parsedStream = z
+                .array(z.object({ output: z.unknown() }))
+                .max(500)
+                .safeParse(state.stream ?? []);
+            if (parsedStream.success) {
+                for (const entry of parsedStream.data) {
+                    stream.add(entry.output);
+                    const event = z.record(z.string(), z.unknown()).parse(entry.output);
+                    if (event.type === 'progress')
+                        await reportProgress(MODEL_GENERATION_STAGES[String(event.stage)]);
+                    if (event.type === 'result' && event.action === 'pipeline')
+                        await reportProgress(15);
+                    if (event.type === 'file_meta') await reportProgress(90);
+                }
+            }
             if (
                 state.error ||
                 ['FAILED', 'CANCELLED', 'TIMED_OUT'].includes(String(state.status))
             ) {
                 const status = String(state.status);
+                let workerError = state.error || readOutputError(state.output);
+                if (!workerError && status !== 'TIMED_OUT' && status !== 'CANCELLED') {
+                    // RunPod /stream/{id} trả { status: "FAILED", stream: [] } và không kèm error/output.
+                    const statusState = await request(`status/${remoteId}`, deadline).catch(
+                        () => undefined,
+                    );
+                    workerError = statusState?.error || readOutputError(statusState?.output);
+                }
                 const message =
                     status === 'TIMED_OUT'
                         ? 'Quá trình tạo mô hình 3D đã vượt quá thời gian xử lý. Hãy thử lại với ảnh đơn giản, ít chi tiết phức tạp hơn.'
                         : status === 'CANCELLED'
                           ? 'Tác vụ tạo mô hình 3D đã bị hủy trước khi hoàn tất.'
-                          : state.error
-                            ? classifyModelWorkerError(state.error)
+                          : workerError
+                            ? classifyModelWorkerError(workerError)
                             : 'Dịch vụ tạo 3D không thể xử lý ảnh này. Hãy kiểm tra ảnh đầu vào và thử lại sau.';
                 throw new JobError('MODEL_GENERATION_FAILED', message);
             }
-            const entries = z
-                .array(z.object({ output: z.unknown() }))
-                .max(500)
-                .parse(state.stream ?? []);
-            for (const entry of entries) {
-                stream.add(entry.output);
-                const event = z.record(z.string(), z.unknown()).parse(entry.output);
-                if (event.type === 'progress')
-                    await reportProgress(MODEL_GENERATION_STAGES[String(event.stage)]);
-                if (event.type === 'result' && event.action === 'pipeline')
-                    await reportProgress(15);
-                if (event.type === 'file_meta') await reportProgress(90);
+            if (!parsedStream.success) throw invalid();
+            if (state.status === 'COMPLETED' && parsedStream.data.length === 0) {
+                return stream.finish();
             }
-            if (state.status === 'COMPLETED' && entries.length === 0) return stream.finish();
             await delay(2000, undefined, { signal: deadline });
         }
     } catch (error) {

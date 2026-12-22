@@ -244,6 +244,81 @@ describe('Hunyuan streamed model boundary', () => {
                 err.message.includes('đã bị hủy') &&
                 !/runpod/i.test(err.message),
         );
+
+        const nsfwInFailedStream = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockResolvedValueOnce({
+                status: 'FAILED',
+                stream: [
+                    { output: { type: 'progress', stage: 'moderation.nsfw_inference' } },
+                    {
+                        output: {
+                            type: 'error',
+                            stage: 'moderation',
+                            error: 'Image violates NSFW policy.',
+                        },
+                    },
+                ],
+            });
+        await expect(
+            generateModel(
+                Buffer.from('image'),
+                new AbortController().signal,
+                vi.fn(),
+                vi.fn(),
+                nsfwInFailedStream,
+            ),
+        ).rejects.toSatisfy(
+            (err: { code: string; message: string }) =>
+                err.code === 'MODEL_GENERATION_FAILED' &&
+                err.message.includes('kiểm tra nội dung an toàn'),
+        );
+
+        const nsfwInFailedOutput = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockResolvedValueOnce({
+                status: 'FAILED',
+                output: [{ type: 'error', error: 'Texture image violates NSFW policy.' }],
+                stream: [],
+            });
+        await expect(
+            generateModel(
+                Buffer.from('image'),
+                new AbortController().signal,
+                vi.fn(),
+                vi.fn(),
+                nsfwInFailedOutput,
+            ),
+        ).rejects.toSatisfy(
+            (err: { code: string; message: string }) =>
+                err.code === 'MODEL_GENERATION_FAILED' &&
+                err.message.includes('kiểm tra nội dung an toàn'),
+        );
+
+        const nsfwInStatusFallback = vi
+            .fn()
+            .mockResolvedValueOnce({ id: 'remote-job' })
+            .mockResolvedValueOnce({ status: 'FAILED', stream: [] })
+            .mockResolvedValueOnce({
+                id: 'remote-job',
+                status: 'FAILED',
+                error: 'Image violates NSFW policy.',
+            });
+        await expect(
+            generateModel(
+                Buffer.from('image'),
+                new AbortController().signal,
+                vi.fn(),
+                vi.fn(),
+                nsfwInStatusFallback,
+            ),
+        ).rejects.toSatisfy(
+            (err: { code: string; message: string }) =>
+                err.code === 'MODEL_GENERATION_FAILED' &&
+                err.message.includes('kiểm tra nội dung an toàn'),
+        );
     });
     it('allows only bounded JPEG/PNG input uploads', () => {
         const input = {
