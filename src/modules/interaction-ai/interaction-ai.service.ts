@@ -404,6 +404,103 @@ export function resolveSketchfabFallbackQuery(input: {
     return undefined;
 }
 
+type ContextAssetRow = {
+    id: string;
+    type: AssetType;
+    name: string;
+    meta: Record<string, unknown>;
+    thumbnail_url?: string | null;
+    resource_type?: 'image' | 'video' | 'raw';
+    original_public_id?: string;
+    optimized_public_id?: string | null;
+    format?: string;
+};
+
+const MAX_CONTEXT_ASSETS = 24;
+const RESERVED_DISCOVERY_SLOTS = 8;
+
+/**
+ * Prioritizes active scene assets, explicit editor references, and fresh search matches
+ * ahead of unused page audio assets so background tracks never crowd out relevant assets.
+ */
+export function selectPromptContextAssets({
+    sceneIds,
+    explicitEditorIds,
+    extraAudioIds,
+    byId,
+    discoveredAssets,
+    libraryIntent,
+    storage,
+    maxAssets = MAX_CONTEXT_ASSETS,
+}: {
+    sceneIds: readonly string[];
+    explicitEditorIds: readonly string[];
+    extraAudioIds: readonly string[];
+    byId: ReadonlyMap<string, ContextAssetRow>;
+    discoveredAssets: readonly ContextAssetRow[];
+    libraryIntent: boolean;
+    storage: ReturnType<typeof getMediaStorage>;
+    maxAssets?: number;
+}) {
+    const assets: CapabilityAsset[] = [];
+    const candidateAssets: AiChoiceAsset[] = [];
+    const included = new Set<string>();
+    const addAsset = (id: string, row: ContextAssetRow, asCandidate: boolean) => {
+        const key = id.toLowerCase();
+        if (included.has(key)) return;
+        included.add(key);
+        const meta = parseAssetMeta(row.type, row.meta);
+        assets.push({
+            id,
+            type: row.type,
+            name: row.name.slice(0, 100),
+            animations: row.type === 'MODEL' ? (meta.animations ?? []) : [],
+        });
+        if (asCandidate) {
+            candidateAssets.push(buildAssetPreview(id, row, storage));
+        }
+    };
+
+    for (const id of sceneIds) {
+        const row = byId.get(id.toLowerCase());
+        if (row) addAsset(id, row, libraryIntent);
+    }
+
+    const reservedDiscovery = libraryIntent
+        ? Math.min(
+              discoveredAssets.filter((asset) => !included.has(asset.id.toLowerCase())).length,
+              RESERVED_DISCOVERY_SLOTS,
+              Math.max(0, maxAssets - assets.length),
+          )
+        : 0;
+    const explicitCap = Math.max(assets.length, maxAssets - reservedDiscovery);
+
+    for (const id of explicitEditorIds) {
+        if (assets.length >= explicitCap) break;
+        const row = byId.get(id.toLowerCase());
+        if (row) addAsset(id, row, true);
+    }
+
+    for (const asset of discoveredAssets) {
+        if (assets.length >= maxAssets) break;
+        addAsset(asset.id, asset, true);
+    }
+
+    for (const id of explicitEditorIds) {
+        if (assets.length >= maxAssets) break;
+        const row = byId.get(id.toLowerCase());
+        if (row) addAsset(id, row, true);
+    }
+
+    for (const id of extraAudioIds) {
+        if (assets.length >= maxAssets) break;
+        const row = byId.get(id.toLowerCase());
+        if (row) addAsset(id, row, libraryIntent);
+    }
+
+    return { assets, candidateAssets };
+}
+
 export async function createInteractionProposal(
     userId: string,
     pageId: string,
@@ -461,14 +558,15 @@ export async function createInteractionProposal(
             )
                 add(object.presentation.imageAssetId, 'IMAGE');
         }
-        for (const id of body.audioAssetIds) add(id, 'AUDIO');
         const effectivePageSettings =
             body.editor?.pageSettings ?? PageSettingsSchema.parse(page.settings);
         if (effectivePageSettings.backgroundAudioAssetId)
             add(effectivePageSettings.backgroundAudioAssetId, 'AUDIO');
         if (effectivePageSettings.narrationAssetId)
             add(effectivePageSettings.narrationAssetId, 'AUDIO');
-        const sceneAssetIds = new Set([...required.keys()].map((id) => id.toLowerCase()));
+        const sceneIds = [...required.keys()];
+        const sceneAssetIds = new Set(sceneIds.map((id) => id.toLowerCase()));
+        for (const id of body.audioAssetIds) add(id, 'AUDIO');
         for (const id of body.editor?.assetIds ?? [])
             if (!required.has(id)) required.set(id, undefined);
         const libraryIntent = Boolean(
@@ -523,13 +621,8 @@ export async function createInteractionProposal(
                               matchesNamedEntity(term, scenePlacedAssetNames),
                       ),
               );
-        const explicitEditorAssetIds = new Set(
-            (body.editor?.assetIds ?? []).map((id) => id.toLowerCase()),
-        );
-        const byId = new Map(availableAssets.map((asset) => [asset.id, asset]));
-        const storage = getMediaStorage();
-        const assets: CapabilityAsset[] = [];
-        const candidateAssets: AiChoiceAsset[] = [];
+        const explicitEditorIds = body.editor?.assetIds ?? [];
+        const byId = new Map(availableAssets.map((asset) => [asset.id.toLowerCase(), asset]));
         for (const [id, type] of required) {
             const asset = byId.get(id.toLowerCase());
             if (!asset || (type && asset.type !== type))
@@ -537,35 +630,25 @@ export async function createInteractionProposal(
                     'scene',
                     'Có tài nguyên không sẵn sàng hoặc bạn không có quyền sử dụng.',
                 );
-            const meta = parseAssetMeta(asset.type, asset.meta);
-            assets.push({
-                id,
-                type: asset.type,
-                name: asset.name.slice(0, 100),
-                animations: asset.type === 'MODEL' ? (meta.animations ?? []) : [],
-            });
-            if (
-                libraryIntent ||
-                (explicitEditorAssetIds.has(id.toLowerCase()) &&
-                    !sceneAssetIds.has(id.toLowerCase()))
-            ) {
-                candidateAssets.push(buildAssetPreview(id, asset, storage));
-            }
         }
-        const includedIds = new Set([...required.keys()].map((id) => id.toLowerCase()));
-        for (const asset of discoveredAssets) {
-            if (assets.length >= 24) break;
-            if (includedIds.has(asset.id.toLowerCase())) continue;
-            includedIds.add(asset.id.toLowerCase());
-            const meta = parseAssetMeta(asset.type, asset.meta);
-            assets.push({
-                id: asset.id,
-                type: asset.type,
-                name: asset.name.slice(0, 100),
-                animations: asset.type === 'MODEL' ? (meta.animations ?? []) : [],
-            });
-            candidateAssets.push(buildAssetPreview(asset.id, asset, storage));
-        }
+        const storage = getMediaStorage();
+        const explicitNonSceneIds = explicitEditorIds.filter(
+            (id) => !sceneAssetIds.has(id.toLowerCase()),
+        );
+        const explicitNonSceneSet = new Set(explicitNonSceneIds.map((id) => id.toLowerCase()));
+        const extraAudioIds = body.audioAssetIds.filter((id) => {
+            const key = id.toLowerCase();
+            return !sceneAssetIds.has(key) && !explicitNonSceneSet.has(key);
+        });
+        const { assets, candidateAssets } = selectPromptContextAssets({
+            sceneIds,
+            explicitEditorIds: explicitNonSceneIds,
+            extraAudioIds,
+            byId,
+            discoveredAssets,
+            libraryIntent,
+            storage,
+        });
         const visionImages = body.editor
             ? await resolveVisionImages({
                   instruction: body.instruction,

@@ -149,7 +149,7 @@ suite('AI proposals API authorization and draft isolation', () => {
         expect(response.body.data).toMatchObject({
             status: 'edit_plan',
             plan: { rules: [{ rule: { name: 'Cộng điểm' } }], variables: [{ key: 'score' }] },
-            usage: { promptVersion: 'bookaria-editor-v13' },
+            usage: { promptVersion: 'bookaria-editor-v14' },
         });
         expect(parseUserMessage(mock.mock.calls[0]?.[0][1]?.content)).toMatchObject({
             pages: [{ id: pageId, pageNumber: 1, current: true }],

@@ -11,7 +11,10 @@ import {
     repairMessages,
     validateCandidate,
 } from '../generation';
-import { resolveSketchfabFallbackQuery } from '../interaction-ai.service';
+import {
+    resolveSketchfabFallbackQuery,
+    selectPromptContextAssets,
+} from '../interaction-ai.service';
 
 const audio = '11111111-1111-4111-8111-111111111111';
 const model = '22222222-2222-4222-8222-222222222222';
@@ -671,6 +674,11 @@ describe('AI generation boundaries', () => {
         expect(editorSystem).toContain('1+1');
         expect(editorSystem).toContain('DỮ LIỆU KHÔNG TIN CẬY');
         expect(editorSystem).toContain('ảnh đính kèm');
+        expect(editorSystem).toContain('xin chào');
+        expect(editorSystem).toContain('Không dùng unsupported cho lời chào');
+        expect(editorSystem).toContain('TRƯỚC khi hỏi needs_clarification');
+        expect(editorSystem).toContain('TUYỆT ĐỐI KHÔNG hỏi lặp lại cùng câu hỏi');
+        expect(editorSystem).not.toContain('@ → Thư viện → Tạo lời đọc');
         const userParts = editorMessages[1]?.content;
         const userText = Array.isArray(userParts)
             ? (userParts.find((part) => part.type === 'text')?.text ?? '')
@@ -731,6 +739,56 @@ describe('AI generation boundaries', () => {
         expect(normal.ok).toBe(true);
         if (normal.ok && normal.output.status === 'answer') {
             expect(normal.output.message).toContain('mô hình Rùa');
+        }
+    });
+
+    it('prioritizes scene assets, explicit references, and fresh search matches over extra page audio', () => {
+        const makeRow = (id: string, type: 'MODEL' | 'AUDIO', name: string) => ({
+            id,
+            type,
+            name,
+            meta: {},
+            thumbnail_url: null,
+        });
+        const sceneId = '00000000-0000-4000-8000-000000000001';
+        const explicitIds = Array.from(
+            { length: 16 },
+            (_, i) => `10000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+        );
+        const extraAudioIds = Array.from(
+            { length: 22 },
+            (_, i) => `20000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+        );
+        const discovered = Array.from({ length: 4 }, (_, i) =>
+            makeRow(
+                `30000000-0000-4000-8000-${String(i + 1).padStart(12, '0')}`,
+                'MODEL',
+                `Mặt trăng ${i + 1}`,
+            ),
+        );
+        const byId = new Map([
+            [sceneId, makeRow(sceneId, 'MODEL', 'Trái đất')],
+            ...explicitIds.map((id, i) => [id, makeRow(id, 'MODEL', `Ref ${i + 1}`)] as const),
+            ...extraAudioIds.map((id, i) => [id, makeRow(id, 'AUDIO', `Audio ${i + 1}`)] as const),
+        ]);
+
+        const result = selectPromptContextAssets({
+            sceneIds: [sceneId],
+            explicitEditorIds: explicitIds,
+            extraAudioIds,
+            byId,
+            discoveredAssets: discovered,
+            libraryIntent: true,
+            storage: undefined,
+        });
+
+        expect(result.assets).toHaveLength(24);
+        expect(result.assets[0]?.id).toBe(sceneId);
+        // Priority explicit refs stay included alongside all 4 discovered assets despite 22 extra audios.
+        expect(result.assets.some((item) => item.id === explicitIds[0])).toBe(true);
+        for (const item of discovered) {
+            expect(result.assets.some((selected) => selected.id === item.id)).toBe(true);
+            expect(result.candidateAssets.some((candidate) => candidate.id === item.id)).toBe(true);
         }
     });
 });

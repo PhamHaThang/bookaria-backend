@@ -570,6 +570,7 @@ export const InteractionAiUsageSchema = z.object({
         'bookaria-editor-v11',
         'bookaria-editor-v12',
         'bookaria-editor-v13',
+        'bookaria-editor-v14',
     ]),
     attempts: z.int().min(1).max(2),
     latencyMs: z.number().nonnegative(),
